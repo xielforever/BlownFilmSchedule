@@ -37,7 +37,6 @@ The register is intentionally separate from each plan. Individual plans can keep
 | docs/config-policy-setup-rules-closed-loop-goal-plan.md | verified | commit `ee320cc`; policy tests and config e2e noted in document |
 | docs/deployment_guide.md | active | operational deployment and runbook guide; not an implementation backlog |
 | docs/github-issues-wave2-wave3.md | active | GitHub issues #2-#19 created 2026-12-02 |
-| docs/wave2-schema-design.md | draft | additive DDL sketch for Wave 2; defers solver changes per domain gap audit §12 |
 | docs/git-status-cleanup-goal-plan.md | archived | historical cleanup plan; execution results list commits `6371180`, `ee320cc`, `2b88ab0`, `118dab5` |
 | docs/medical-blownfilm-domain-gap-audit.md | active | Wave 1 repository/domain crosswalk; P0/P1/P2 gaps and implementation waves recorded on 2026-08-28 |
 | docs/medical-blownfilm-official-source-registry.md | active | official ISO/FDA/OEM/material source baseline and provenance rules recorded on 2026-08-28 |
@@ -50,6 +49,13 @@ The register is intentionally separate from each plan. Individual plans can keep
 | docs/workbench-p1-p2-todo-validation-plan.md | verified | final verification section lists pytest, lint, build, e2e, and browser smoke |
 | docs/workbench-wizard-flow-goal-plan.md | verified | document status says implementation completed and regression verified |
 | docs/workbench-worker-qa-hardening-goal-plan.md | verified | completion evidence section lists backend/UI fixes, pytest, lint, build, e2e, browser checks, and lock-wait check |
+| docs/wave2-schema-design.md | active | R201/R202 tranche implemented per `docs/plans/2026-12-02-wave2-r201-r202-plan.md`; migration `002_wave2_r201_r202.sql` |
+| docs/plans/2026-12-02-wave2-r201-r202-plan.md | active | branch `wave2/r201-r202-schema-adapters`; pytest wave2 + ingestion + snapshotting |
+| docs/plans/2026-12-02-wave2-r201-r202-implementation.md | active | execution checklist for issues #19 / #3 |
+
+## Execution Plans (`docs/plans/`)
+
+Root-level `docs/*.md` remain the governed register above. Files under `docs/plans/` are sprint execution traces; they follow the same status vocabulary but are not enforced by `validate_doc_status.py` (root-only glob).
 
 ## Closure Audit 2026-06-08
 

@@ -57,6 +57,7 @@ PROCESS_FIELDS = (
     "layer",
     "material_grade",
     "ratio_pct",
+    "recipe_version_id",
 )
 
 
@@ -147,7 +148,7 @@ def build_process_snapshot(rows: Iterable[Any]) -> dict[str, Any]:
     return _collection_snapshot(
         rows,
         fields=PROCESS_FIELDS,
-        sort_keys=("product_type", "layer", "material_grade"),
+        sort_keys=("product_type", "layer", "material_grade", "recipe_version_id"),
     )
 
 

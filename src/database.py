@@ -18,7 +18,7 @@ from psycopg2.extras import Json
 
 from src.config import DATABASE_CONFIG, BASELINE_TIME
 from src.diagnostics import diagnostics_to_dicts
-from src.models import BlownFilmMachineModel, ForbiddenWindow, ProductionOrderModel
+from src.models import BlownFilmMachineModel, ForbiddenWindow, ProductionOrderModel, RecipeLayer
 from src.scheduler import ScheduleResult
 from src.setup_matrices import SetupMatricesManager
 from src.snapshotting import (
@@ -35,6 +35,19 @@ from src.snapshotting import (
 logger = logging.getLogger(__name__)
 
 DDL_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "init_schema.sql")
+WAVE2_MIGRATION_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(__file__)),
+    "db",
+    "migrations",
+    "002_wave2_r201_r202.sql",
+)
+
+
+def default_material_category_for_grade(material_grade: str, *, is_special: bool) -> str:
+    """Wave 2 default category for newly inserted grades (no supplier-name inference)."""
+    if is_special:
+        return "SPECIAL"
+    return "MEDICAL_STD"
 
 RULE_ENABLEMENT_TABLES = (
     "material_switch_matrix",
@@ -42,6 +55,34 @@ RULE_ENABLEMENT_TABLES = (
     "spec_change_rules",
     "machine_maintenance_calendar",
 )
+
+
+def _process_snapshot_sql(cur) -> str:
+    if _wave2_recipes_available(cur):
+        return """
+            SELECT product_type, layer, material_grade, ratio_pct, recipe_version_id
+            FROM v_recipes_flat
+            ORDER BY product_type, layer_index
+        """
+    return """
+        SELECT product_type, layer, material_grade, ratio_pct,
+            NULL::VARCHAR(40) AS recipe_version_id
+        FROM recipes
+        ORDER BY product_type, layer
+    """
+
+
+def _wave2_recipes_available(cur) -> bool:
+    cur.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.views
+            WHERE table_schema = 'public' AND table_name = 'v_recipes_flat'
+        )
+    """)
+    row = cur.fetchone()
+    if isinstance(row, dict):
+        return bool(row.get("exists"))
+    return bool(row[0] if row else False)
 
 
 def _enabled_clause(table: str) -> str:
@@ -136,11 +177,8 @@ def _fetch_input_snapshot(
         })
     rule_snapshot = build_rule_matrix_snapshot(rule_rows)
 
-    cur.execute("""
-        SELECT product_type, layer, material_grade, ratio_pct
-        FROM recipes
-        ORDER BY product_type, layer
-    """)
+    process_sql = _process_snapshot_sql(cur)
+    cur.execute(process_sql)
     process_snapshot = build_process_snapshot(cur.fetchall())
 
     if screening_snapshot is None:
@@ -332,6 +370,18 @@ class DatabaseManager:
             cur.execute(sql)
         self.conn.commit()
         logger.info("数据库 Schema 初始化完成（15 张表）")
+
+    def ensure_wave2_schema(self) -> None:
+        """Apply Wave 2 additive migration (R201/R202) when present."""
+        if not os.path.isfile(WAVE2_MIGRATION_PATH):
+            logger.warning("Wave 2 migration file missing: %s", WAVE2_MIGRATION_PATH)
+            return
+        with open(WAVE2_MIGRATION_PATH, "r", encoding="utf-8") as f:
+            sql = f.read()
+        with self.conn.cursor() as cur:
+            cur.execute(sql)
+        self.conn.commit()
+        logger.info("Wave 2 schema migration applied (002_wave2_r201_r202)")
 
     def ensure_planning_schema(self):
         """Ensure planning lifecycle tables/columns exist on older databases."""
@@ -597,6 +647,7 @@ class DatabaseManager:
 
     def save_master_data(self, machines, orders, recipes_map, setup_mgr):
         """将从 Excel 解析的主数据批量导入数据库"""
+        self.ensure_wave2_schema()
         with self.conn.cursor() as cur:
             self._save_raw_materials(cur, recipes_map, setup_mgr)
             self._save_products(cur, recipes_map)
@@ -624,11 +675,13 @@ class DatabaseManager:
         base = datetime.datetime.strptime(BASELINE_TIME, "%Y-%m-%d %H:%M")
         setup_mgr = fallback_setup_mgr or SetupMatricesManager.empty_rules()
 
+        self.ensure_wave2_schema()
         with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             if ensure_rule_schema:
                 self._ensure_rule_enablement_schema(cur)
             policy = self._load_schedule_policy(cur)
             recipes_map = self._load_recipes_map(cur)
+            recipe_layers_map = self._load_recipe_layers_map(cur)
             if policy.get("setup_rules_enabled", True):
                 self._load_setup_matrices_from_db(cur, setup_mgr)
             else:
@@ -643,6 +696,7 @@ class DatabaseManager:
                 cur,
                 base,
                 recipes_map,
+                recipe_layers_map=recipe_layers_map,
                 order_ids=order_ids,
                 order_statuses=order_statuses,
             )
@@ -816,15 +870,46 @@ class DatabaseManager:
         return {**defaults, **dict(row or {})}
 
     def _load_recipes_map(self, cur) -> Dict[str, List[str]]:
-        cur.execute("""
-            SELECT product_type, layer, material_grade
-            FROM recipes
-            ORDER BY product_type, layer
-        """)
+        if _wave2_recipes_available(cur):
+            cur.execute("""
+                SELECT product_type, material_grade
+                FROM v_recipes_flat
+                ORDER BY product_type, layer_index
+            """)
+        else:
+            cur.execute("""
+                SELECT product_type, material_grade
+                FROM recipes
+                ORDER BY product_type, layer
+            """)
         recipes_map: Dict[str, List[str]] = {}
         for r in cur.fetchall():
             recipes_map.setdefault(r["product_type"], []).append(r["material_grade"])
         return recipes_map
+
+    def _load_recipe_layers_map(self, cur) -> Dict[str, List[RecipeLayer]]:
+        if not _wave2_recipes_available(cur):
+            return {}
+        cur.execute("""
+            SELECT product_type, layer_index, layer, material_grade,
+                ratio_pct, recipe_version_id, NULL::INTEGER AS extruder_position
+            FROM v_recipes_flat
+            ORDER BY product_type, layer_index
+        """)
+        layers_map: Dict[str, List[RecipeLayer]] = {}
+        for r in cur.fetchall():
+            ratio = r.get("ratio_pct")
+            ratio_f = float(ratio) if ratio is not None else None
+            layers_map.setdefault(r["product_type"], []).append(
+                RecipeLayer(
+                    layer_index=int(r["layer_index"]),
+                    layer=str(r["layer"]),
+                    material_grade=str(r["material_grade"]),
+                    ratio_pct=ratio_f,
+                    recipe_version_id=r.get("recipe_version_id"),
+                )
+            )
+        return layers_map
 
     def _load_setup_matrices_from_db(self, cur, setup_mgr: SetupMatricesManager) -> None:
         cur.execute("""
@@ -1011,6 +1096,7 @@ class DatabaseManager:
         cur,
         base: datetime.datetime,
         recipes_map: Dict[str, List[str]],
+        recipe_layers_map: Optional[Dict[str, List[RecipeLayer]]] = None,
         order_ids: Optional[List[str]] = None,
         order_statuses: Optional[Tuple[str, ...]] = None,
     ) -> List[ProductionOrderModel]:
@@ -1029,8 +1115,13 @@ class DatabaseManager:
             ORDER BY o.due_date, o.order_id
         """, params)
         orders = []
+        layers_by_product = recipe_layers_map or {}
         for r in cur.fetchall():
             recipe_materials = recipes_map.get(r["product_type"], ["Standard_Med_LDPE"])
+            recipe_layers = list(layers_by_product.get(r["product_type"], []))
+            recipe_ratios = [layer.ratio_pct for layer in recipe_layers]
+            if not recipe_ratios and recipe_materials:
+                recipe_ratios = [None] * len(recipe_materials)
             orders.append(ProductionOrderModel(
                 order_id=r["order_id"],
                 product_type=r["product_type"],
@@ -1054,6 +1145,8 @@ class DatabaseManager:
                     else None
                 ),
                 recipe_materials=recipe_materials,
+                recipe_layers=recipe_layers,
+                recipe_ratios_pct=recipe_ratios,
             ))
         return orders
 
@@ -1075,13 +1168,12 @@ class DatabaseManager:
 
         for g in grades:
             is_special = "Special" in g
-            category = "SPECIAL" if is_special else (
-                "MEDICAL_HIGH" if "Borealis" in g else (
-                "PACKAGING" if ("Dow" in g or "Bird" in g) else "MEDICAL_STD"
-            ))
+            category = default_material_category_for_grade(g, is_special=is_special)
             cur.execute("""
-                INSERT INTO raw_materials (material_grade, material_category, is_special)
-                VALUES (%s, %s, %s)
+                INSERT INTO raw_materials (
+                    material_grade, material_category, is_special, plant_qualification_status
+                )
+                VALUES (%s, %s, %s, 'UNKNOWN')
                 ON CONFLICT (material_grade) DO NOTHING
             """, (g, category, is_special))
 
@@ -1096,9 +1188,21 @@ class DatabaseManager:
             """, (prod_type, layer_type))
 
     def _save_recipes(self, cur, recipes_map):
-        """导入工艺配方"""
+        """导入工艺配方（legacy recipes + Wave 2 recipe_versions/layers）"""
         layer_labels = ["A", "B", "C", "D", "E"]
+        wave2_ready = _wave2_recipes_available(cur)
         for prod_type, materials in recipes_map.items():
+            recipe_version_id = f"RV-{prod_type}-LEGACY-01"
+            if wave2_ready:
+                cur.execute("""
+                    INSERT INTO recipe_versions (
+                        recipe_version_id, product_type, revision, layer_count, status, change_reason
+                    )
+                    VALUES (%s, %s, 'LEGACY-01', %s, 'RELEASED', 'Excel/adapter dual-write')
+                    ON CONFLICT (recipe_version_id) DO UPDATE SET
+                        layer_count = EXCLUDED.layer_count,
+                        status = 'RELEASED'
+                """, (recipe_version_id, prod_type, len(materials)))
             for i, mat in enumerate(materials):
                 layer = layer_labels[i] if i < len(layer_labels) else str(i)
                 cur.execute("""
@@ -1106,6 +1210,17 @@ class DatabaseManager:
                     VALUES (%s, %s, %s, %s)
                     ON CONFLICT (product_type, layer) DO NOTHING
                 """, (f"REC-{prod_type[:3].upper()}-{i:02d}", prod_type, layer, mat))
+                if wave2_ready:
+                    layer_index = i + 1
+                    cur.execute("""
+                        INSERT INTO recipe_layers (
+                            recipe_version_id, layer_index, layer_name, material_grade
+                        )
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (recipe_version_id, layer_index) DO UPDATE SET
+                            material_grade = EXCLUDED.material_grade,
+                            layer_name = EXCLUDED.layer_name
+                    """, (recipe_version_id, layer_index, layer, mat))
 
     def _save_customers(self, cur, orders):
         """从订单中提取并去重导入客户"""
