@@ -11,6 +11,7 @@ from src.diagnostics import (
     build_infeasible_order_diagnostic,
     evaluate_machine_fit,
 )
+from src.hard_gate_provenance import provenance_for_screening_code
 from src.models import BlownFilmMachineModel, ProductionOrderModel
 from src.snapshotting import stable_hash
 from src.solver_domain import (
@@ -260,6 +261,8 @@ def _item(
         "recommendations": recommendations or _screening_recommendations(order.order_id, code, diagnostic_code),
     }
     item["override_decision"] = override_decision_for_screening_item(item, override_policy)
+    if screening_status in {"blocked", "risk"} or code not in {"ready"}:
+        item["rule_provenance"] = provenance_for_screening_code(code, diagnostic_code)
     return item
 
 

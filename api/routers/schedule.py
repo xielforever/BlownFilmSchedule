@@ -2221,28 +2221,86 @@ def _raise_if_unpublishable(validation: dict[str, Any]) -> None:
     )
 
 
-def _diagnostic_validation_items(diagnostics: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _diagnostic_validation_items(
+    diagnostics: list[dict[str, Any]],
+    *,
+    scheduled_order_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     items = []
     publish_validation_diagnostic_codes = {
         "maintenance.continuous_run_cleaning_required",
         "maintenance.continuous_run_experimental_disabled",
+        "material_shortage",
     }
     for diagnostic in diagnostics or []:
-        if diagnostic.get("code") not in publish_validation_diagnostic_codes:
-            continue
+        code = diagnostic.get("code")
         level = diagnostic.get("level") or (
             "publish_blocker" if diagnostic.get("severity") == "critical" else "warning"
         )
         if level not in VALIDATION_LEVELS:
             level = "publish_blocker"
+        category = diagnostic.get("category")
+        entity_type = diagnostic.get("entity_type")
+        if code not in publish_validation_diagnostic_codes:
+            if not (
+                level in VALIDATION_BLOCKING_LEVELS
+                and entity_type == "order"
+                and category in {"material", "eligibility"}
+            ):
+                continue
+        order_id = diagnostic.get("entity_id") if entity_type == "order" else None
+        if order_id and scheduled_order_ids is not None and order_id not in scheduled_order_ids:
+            continue
+        message = diagnostic.get("root_cause") or (
+            "连续运行清场规则未满足。" if code in {
+                "maintenance.continuous_run_cleaning_required",
+                "maintenance.continuous_run_experimental_disabled",
+            } else "订单存在发布阻断诊断。"
+        )
         items.append(_validation_item(
             "error" if level in VALIDATION_BLOCKING_LEVELS else level,
-            diagnostic.get("code"),
-            diagnostic.get("root_cause") or "连续运行清场规则未满足。",
-            machine_id=diagnostic.get("entity_id"),
+            code,
+            message,
+            order_id=order_id,
+            machine_id=diagnostic.get("entity_id") if entity_type != "order" else None,
             level=level,
         ))
     return items
+
+
+def _scheduled_order_screening_validation_items(
+    db,
+    cur,
+    settings: dict[str, Any],
+    tasks: list[dict[str, Any]],
+    lifecycle_status: str,
+) -> list[dict[str, Any]]:
+    if lifecycle_status not in {"DRAFT", "VALIDATED"}:
+        return []
+    order_ids = sorted({task["order_id"] for task in tasks if task.get("order_id")})
+    if not order_ids:
+        return []
+    from src.publish_domain_gates import screening_blocker_validation_items
+
+    scheduled_ids = set(order_ids)
+    machines, orders, _, _ = db.load_master_data(
+        order_ids=order_ids,
+        ensure_rule_schema=False,
+    )
+    screening = screen_orders(
+        orders,
+        machines,
+        status_by_order_id={order_id: "PENDING" for order_id in order_ids},
+        screening_policy=_order_screening_policy(settings),
+        domain_context=getattr(db, "scheduling_domain", None),
+        material_shortage_order_ids=_material_shortage_order_ids(db),
+    )
+    return screening_blocker_validation_items(
+        screening.get("items") or [],
+        scheduled_ids,
+        prohibited_codes=_order_screening_policy(settings).get("prohibited_override_codes"),
+        validation_item_factory=_validation_item,
+    )
 
 
 def _unplaced_solver_failed_validation_items(unplaced_orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2908,16 +2966,25 @@ def _load_preplan_validation(db, run_id: int):
     """, (run_id,))
     tasks = cur.fetchall()
     items = []
+    settings = _get_schedule_settings(db)
 
     params = _normalize_json(run_row.get("solver_params") if run_row else None, {}) or {}
-    items.extend(_diagnostic_validation_items(params.get("diagnostics") or []))
+    scheduled_order_ids = {task["order_id"] for task in tasks if task.get("order_id")}
+    items.extend(
+        _diagnostic_validation_items(
+            params.get("diagnostics") or [],
+            scheduled_order_ids=scheduled_order_ids or None,
+        )
+    )
     items.extend(_unplaced_solver_failed_validation_items(params.get("unplaced_solver_failed_orders") or []))
     items.extend(_candidate_acceptance_validation_items(params))
+    items.extend(
+        _scheduled_order_screening_validation_items(db, cur, settings, tasks, lifecycle_status)
+    )
     summary = params.get("summary") or {}
     selected_ids = params.get("selected_order_ids") or []
     saved_snapshots = params.get("order_snapshots") or []
     saved_input_snapshot = params.get("input_snapshot")
-    settings = _get_schedule_settings(db)
     if lifecycle_status in {"DRAFT", "VALIDATED"}:
         current_policy_snapshot = _policy_snapshot(settings, _load_rule_state_counts(db))
         policy_item = _policy_snapshot_validation_item(params.get("policy_snapshot"), current_policy_snapshot)

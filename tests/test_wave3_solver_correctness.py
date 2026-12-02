@@ -9,10 +9,13 @@ from src.models import BlownFilmMachineModel, ForbiddenWindow, ProductionOrderMo
 from src.order_screening import screen_order, screen_orders
 from src.scheduler import AdvancedMedicalAPS, ScheduledTask, SetupCalculator
 from src.setup_matrices import SetupMatricesManager
+from src.hard_gate_provenance import provenance_for_screening_code
+from src.publish_domain_gates import screening_blocker_validation_items
 from src.solver_domain import (
     EMPTY_LAYER_SLOT,
     SchedulingDomainContext,
     apply_material_reservations,
+    gross_material_demand_kg,
     recipe_materials_for_product,
 )
 from src.snapshotting import ORDER_SNAPSHOT_FIELDS, build_order_snapshot
@@ -486,3 +489,98 @@ def test_orders_screening_endpoint_wires_domain_gates():
     assert "load_scheduling_domain_context" in source
     assert "material_shortage_order_ids=material_shortage_order_ids" in source
     assert "domain_context=domain_context" in source
+
+
+def test_cleanroom_mismatch_blocks_eligibility():
+    order = _order(cleanroom_req="Class_10K")
+    machine = _machine(cleanroom_level="Class_100K")
+    fit = evaluate_machine_fit(order, machine)
+    assert not fit.eligible
+    issue = fit.issues[0]
+    assert issue.code == "eligibility.cleanroom_mismatch"
+    assert issue.rule_provenance["regulatory_claim"] is False
+    assert issue.rule_provenance["source_type"] in {"ENGINEERING", "PLANT_MASTER"}
+
+
+def test_recipe_ratios_drive_gross_material_demand():
+    order = _order(
+        total_quantity_kg=1000,
+        recipe_layers=[
+            RecipeLayer(1, "A", "G1", 70.0),
+            RecipeLayer(2, "B", "G2", 30.0),
+        ],
+    )
+    demand = gross_material_demand_kg(order)
+    assert demand["G1"] == 700.0
+    assert demand["G2"] == 300.0
+
+
+def test_screening_blockers_carry_rule_provenance():
+    context = SchedulingDomainContext(
+        grade_qualification={"G1": "EXCLUDED_MEDICAL", "G2": "APPROVED", "G3": "APPROVED"},
+    )
+    item = screen_order(_order(), [_machine()], domain_context=context)
+    assert item["code"] == "medical_grade_excluded"
+    meta = item["rule_provenance"]
+    assert meta["regulatory_claim"] is False
+    assert meta["source_id"] == "material_grade_qualification"
+    assert provenance_for_screening_code("missing_recipe")["source_id"] == "W3-GATE-RECIPE-MASTER"
+
+
+def test_publish_validation_blocks_scheduled_material_shortage_screening():
+    from api.routers import schedule as schedule_router
+
+    screening_items = [
+        {
+            "order_id": "ORD-A",
+            "screening_status": "blocked",
+            "code": "material_shortage",
+            "severity": "critical",
+            "root_cause": "库存不足",
+        }
+    ]
+    items = screening_blocker_validation_items(
+        screening_items,
+        {"ORD-A"},
+        validation_item_factory=schedule_router._validation_item,
+    )
+    assert len(items) == 1
+    assert items[0]["level"] == "publish_blocker"
+    assert items[0]["order_id"] == "ORD-A"
+
+
+def test_publish_validation_ignores_unscheduled_screening_blockers():
+    from api.routers import schedule as schedule_router
+
+    screening_items = [
+        {
+            "order_id": "ORD-B",
+            "screening_status": "blocked",
+            "code": "medical_grade_excluded",
+            "severity": "critical",
+            "root_cause": "资质",
+        }
+    ]
+    items = screening_blocker_validation_items(
+        screening_items,
+        {"ORD-A"},
+        validation_item_factory=schedule_router._validation_item,
+    )
+    assert items == []
+
+
+def test_material_shortage_diagnostic_maps_to_publish_blocker_validation():
+    from api.routers import schedule as schedule_router
+    from src.diagnostics import build_material_shortage_diagnostics
+    from src.solver_domain import MaterialShortageDiagnostic
+
+    diag = build_material_shortage_diagnostics([
+        MaterialShortageDiagnostic("ORD-X", "G1", 500.0, 100.0),
+    ])[0].to_dict()
+    items = schedule_router._diagnostic_validation_items(
+        [diag],
+        scheduled_order_ids={"ORD-X"},
+    )
+    assert len(items) == 1
+    assert items[0]["level"] == "publish_blocker"
+    assert diag["rule_provenance"]["regulatory_claim"] is False
