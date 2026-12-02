@@ -22,6 +22,7 @@ from api.deps import get_db
 from api.routers.orders import (
     _ensure_order_screening_override_schema,
     _ensure_order_screening_schema,
+    _run_order_screening,
     _screening_machine_from_row,
     _screening_order_from_row,
     _mark_order_screening_cache_stale,
@@ -2321,22 +2322,12 @@ def _scheduled_order_screening_validation_items(
     from src.publish_domain_gates import screening_blocker_validation_items
 
     scheduled_ids = set(order_ids)
-    machines, orders, _, _ = db.load_master_data(
-        order_ids=order_ids,
-        ensure_rule_schema=False,
-    )
-    screening = screen_orders(
-        orders,
-        machines,
-        status_by_order_id={order_id: "PENDING" for order_id in order_ids},
-        screening_policy=_order_screening_policy(settings),
-        domain_context=getattr(db, "scheduling_domain", None),
-        material_shortage_order_ids=_material_shortage_order_ids(db),
-    )
+    screening = _run_order_screening(db, order_ids=order_ids, scope="preplan")
+    screening_policy = _order_screening_policy(settings)
     return screening_blocker_validation_items(
         screening.get("items") or [],
         scheduled_ids,
-        prohibited_codes=_order_screening_policy(settings).get("prohibited_override_codes"),
+        prohibited_codes=screening_policy.get("prohibited_override_codes"),
         validation_item_factory=_validation_item,
     )
 
