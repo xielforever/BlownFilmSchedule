@@ -36,12 +36,12 @@
 ### P4 — 结果与诊断
 
 - [x] `ScheduleResult.stability_metrics`：`total`, `machine_change`, `start_shift`, `sequence_change`
-- [ ] 可选 diagnostic：`stability.reference_deviation`（informational）
+- [x] 可选 diagnostic：`stability.reference_deviation`（informational）
 
 ### P5 — 学习统计（Should，可次 PR）
 
 - [x] DDL 草案 `004_wave4_learned_stats.sql`（观测表 + 索引）
-- [ ] 插入 API / 批导入 stub；**无** 自动 UPDATE `machine_recipe_capability`
+- [x] 插入 API / 批导入 stub；**无** 自动 UPDATE `machine_recipe_capability`
 - [x] 文档：置信度门槛与 `source_type=LEARNED` 写回规则（`src/learned_stats.py` + `adopt_learned_rates`）
 
 ### P6 — 测试
