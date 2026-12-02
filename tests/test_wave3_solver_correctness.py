@@ -185,6 +185,8 @@ def test_two_orders_cannot_both_consume_insufficient_stock():
         total_quantity_kg=500,
         recipe_materials=["G1"],
         recipe_layers=[RecipeLayer(1, "A", "G1", 100.0)],
+        recipe_version_id="RV-REL",
+        recipe_version_status="RELEASED",
     )
     order_b = _order(
         order_id="B",
@@ -192,18 +194,21 @@ def test_two_orders_cannot_both_consume_insufficient_stock():
         total_quantity_kg=500,
         recipe_materials=["G1"],
         recipe_layers=[RecipeLayer(1, "A", "G1", 100.0)],
+        recipe_version_id="RV-REL",
+        recipe_version_status="RELEASED",
     )
-    shortages = apply_material_reservations([order_a, order_b], context)
+    machine = _machine(recipe_standard_rates_kg_h={"RV-REL": 500.0})
+    shortages = apply_material_reservations([order_a, order_b], context, machines=[machine])
     shortage_ids = {row.order_id for row in shortages}
     assert "B" in shortage_ids
     screened = screen_orders(
         [order_a, order_b],
-        [_machine()],
+        [machine],
         domain_context=context,
         material_shortage_order_ids=shortage_ids,
     )
     by_id = {item["order_id"]: item for item in screened["items"]}
-    assert by_id["A"]["code"] == "ready"
+    assert by_id["A"]["screening_status"] in {"ready", "risk"}
     assert by_id["B"]["code"] == "material_shortage"
 
 

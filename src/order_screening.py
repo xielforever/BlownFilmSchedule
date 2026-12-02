@@ -17,6 +17,7 @@ from src.snapshotting import stable_hash
 from src.solver_domain import (
     SchedulingDomainContext,
     order_grade_qualification_issues,
+    recipe_version_screening_code,
     resolve_duration_rate_kg_h,
 )
 
@@ -36,6 +37,8 @@ DEFAULT_SCREENING_POLICY = {
         "medical_grade_trial_only",
         "material_shortage",
         "missing_machine_recipe_rate",
+        "missing_recipe_version",
+        "recipe_version_not_approved",
     ],
     "restricted_override_codes": [
         "material_not_ready",
@@ -465,6 +468,26 @@ def screen_order(
             candidate_machine_count=candidate_machine_count,
             eligible_machine_count=0,
             evidence=_evidence(qualification_codes=qual_codes, product_type=order.product_type),
+            override_policy=policy,
+        )
+
+    recipe_code = recipe_version_screening_code(order, domain_context)
+    if recipe_code:
+        return _item(
+            order,
+            screening_status="blocked",
+            code=recipe_code,
+            severity="critical",
+            root_cause=(
+                f"订单 {order.order_id} 未绑定已放行配方版本，"
+                f"商业医疗订单不能进入有效预排。"
+            ),
+            candidate_machine_count=candidate_machine_count,
+            eligible_machine_count=0,
+            evidence=_evidence(
+                recipe_version_id=order.recipe_version_id,
+                recipe_version_status=order.recipe_version_status,
+            ),
             override_policy=policy,
         )
 

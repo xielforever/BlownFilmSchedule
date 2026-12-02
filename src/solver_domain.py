@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.scheduler import SetupCalculator
+    from src.models import BlownFilmMachineModel
 
 from src.learned_stats import DEFAULT_MIN_CONFIDENCE, LearnedStatsStore
 from src.models import BlownFilmMachineModel, ProductionOrderModel
@@ -13,6 +17,7 @@ EMPTY_LAYER_SLOT = ""
 
 MEDICAL_BLOCKING_QUALIFICATIONS = frozenset({"EXCLUDED_MEDICAL", "UNKNOWN"})
 TRIAL_ONLY_QUALIFICATION = "TECHNICAL_TRIAL_ONLY"
+APPROVED_RECIPE_VERSION_STATUSES = frozenset({"RELEASED", "VALIDATED"})
 
 
 @dataclass
@@ -28,6 +33,8 @@ class SchedulingDomainContext:
     adopt_learned_rates: bool = False
     learned_stats: Optional[LearnedStatsStore] = None
     learned_rate_min_confidence: float = DEFAULT_MIN_CONFIDENCE
+    recipe_version_status_by_id: Dict[str, str] = field(default_factory=dict)
+    product_quality_capability_req: Dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def permissive(cls) -> "SchedulingDomainContext":
@@ -89,6 +96,52 @@ def order_grade_qualification_issues(
     return codes
 
 
+def recipe_version_screening_code(
+    order: ProductionOrderModel,
+    context: Optional[SchedulingDomainContext],
+) -> Optional[str]:
+    """P1-01: commercial medical orders must reference an approved recipe version."""
+    if not is_commercial_medical_order(order):
+        return None
+    if not order.recipe_materials:
+        return None
+    version_id = order.recipe_version_id
+    if not version_id:
+        if context and context.recipe_version_status_by_id:
+            return "missing_recipe_version"
+        return None
+    status = None
+    if order.recipe_version_status:
+        status = str(order.recipe_version_status).strip().upper()
+    elif context and version_id:
+        mapped = context.recipe_version_status_by_id.get(version_id)
+        if mapped:
+            status = str(mapped).strip().upper()
+        elif context.recipe_version_status_by_id:
+            return "recipe_version_not_approved"
+    if status and status not in APPROVED_RECIPE_VERSION_STATUSES:
+        return "recipe_version_not_approved"
+    return None
+
+
+def order_quality_capability_req(
+    order: ProductionOrderModel,
+    context: Optional[SchedulingDomainContext],
+) -> Optional[str]:
+    if order.quality_capability_req:
+        return str(order.quality_capability_req).strip().upper() or None
+    if context:
+        return str(context.product_quality_capability_req.get(order.product_type) or "").strip().upper() or None
+    return None
+
+
+def machine_effective_feature_keys(machine: BlownFilmMachineModel) -> set[str]:
+    keys = {str(k).strip().upper() for k in (machine.feature_keys_eligible or []) if k}
+    if machine.corona_capable:
+        keys.add("CORONA")
+    return keys
+
+
 def order_process_route(order: ProductionOrderModel, context: Optional[SchedulingDomainContext]) -> Optional[str]:
     if order.process_route:
         return str(order.process_route).strip() or None
@@ -142,6 +195,40 @@ def gross_material_demand_kg(order: ProductionOrderModel) -> Dict[str, float]:
     return demand
 
 
+def allocate_scrap_across_grades(
+    demand_by_grade: Dict[str, float],
+    scrap_kg: float,
+) -> Dict[str, float]:
+    if scrap_kg <= 0:
+        return dict(demand_by_grade)
+    total = sum(demand_by_grade.values())
+    if total <= 0:
+        return dict(demand_by_grade)
+    ratio = (total + scrap_kg) / total
+    return {grade: qty * ratio for grade, qty in demand_by_grade.items()}
+
+
+def estimate_presolve_scrap_kg(
+    order: ProductionOrderModel,
+    machines: Iterable[BlownFilmMachineModel],
+    setup_calc: Optional["SetupCalculator"],
+) -> float:
+    if setup_calc is None or not machines:
+        return 0.0
+    estimates = [
+        float(setup_calc.calculate_scrap_weight(None, order, machine))
+        for machine in machines
+    ]
+    return min(estimates) if estimates else 0.0
+
+
+def gross_material_demand_with_scrap(
+    order: ProductionOrderModel,
+    scrap_kg: float,
+) -> Dict[str, float]:
+    return allocate_scrap_across_grades(gross_material_demand_kg(order), scrap_kg)
+
+
 @dataclass
 class MaterialShortageDiagnostic:
     order_id: str
@@ -153,15 +240,19 @@ class MaterialShortageDiagnostic:
 def apply_material_reservations(
     orders: List[ProductionOrderModel],
     context: SchedulingDomainContext,
+    machines: Optional[List[BlownFilmMachineModel]] = None,
+    setup_calc: Optional["SetupCalculator"] = None,
 ) -> List[MaterialShortageDiagnostic]:
     """Reserve released stock in due-date order; surface shortage diagnostics."""
     shortages: List[MaterialShortageDiagnostic] = []
     available = dict(context.released_inventory_kg)
+    machine_list = list(machines or [])
     ranked = sorted(orders, key=lambda o: (o.due_date_mins, o.order_id))
     for order in ranked:
         if not order.recipe_materials:
             continue
-        demand = gross_material_demand_kg(order)
+        scrap_kg = estimate_presolve_scrap_kg(order, machine_list, setup_calc)
+        demand = gross_material_demand_with_scrap(order, scrap_kg)
         order_shortage = False
         peak_delay = int(order.material_available_mins or 0)
         for grade, required in demand.items():

@@ -47,6 +47,14 @@ def load_scheduling_domain_context(cur, policy: Dict[str, Any]) -> SchedulingDom
         polymer_family_by_grade[str(row["material_grade"])] = str(row["polymer_family"])
 
     recipe_routes: Dict[str, str] = {}
+    recipe_version_status_by_id: Dict[str, str] = {}
+    if _table_exists(cur, "recipe_versions"):
+        cur.execute("""
+            SELECT recipe_version_id, status
+            FROM recipe_versions
+        """)
+        for row in cur.fetchall():
+            recipe_version_status_by_id[str(row["recipe_version_id"])] = str(row["status"])
     if _wave2_recipes_available(cur):
         cur.execute("""
             SELECT DISTINCT ON (product_type)
@@ -70,10 +78,31 @@ def load_scheduling_domain_context(cur, policy: Dict[str, Any]) -> SchedulingDom
         for row in cur.fetchall():
             released_inventory[str(row["material_grade"])] = float(row["total_kg"] or 0)
 
+    product_quality_capability_req: Dict[str, str] = {}
+    if _table_exists(cur, "products"):
+        cur.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'products'
+              AND column_name = 'quality_capability_req'
+        """)
+        if cur.fetchone():
+            cur.execute("""
+                SELECT product_type, quality_capability_req
+                FROM products
+                WHERE quality_capability_req IS NOT NULL
+            """)
+            for row in cur.fetchall():
+                product_quality_capability_req[str(row["product_type"])] = str(
+                    row["quality_capability_req"]
+                )
+
     return SchedulingDomainContext(
         grade_qualification=grade_qualification,
         polymer_family_by_grade=polymer_family_by_grade,
         recipe_process_route_by_product=recipe_routes,
+        recipe_version_status_by_id=recipe_version_status_by_id,
+        product_quality_capability_req=product_quality_capability_req,
         released_inventory_kg=released_inventory,
         legacy_hourly_rate_allowed=bool(policy.get("legacy_hourly_rate_allowed", False)),
         medical_capability_strict=bool(policy.get("medical_capability_strict", True)),

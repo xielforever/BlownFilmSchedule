@@ -70,6 +70,7 @@ PROCESS_FIELDS = (
     "material_grade",
     "ratio_pct",
     "recipe_version_id",
+    "recipe_version_status",
 )
 
 # Wave 2 R208 registry; W3 ORDER_SNAPSHOT_FIELDS includes solver-relevant order fields.

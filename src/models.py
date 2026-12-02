@@ -62,8 +62,12 @@ class ProductionOrderModel:
     recipe_layers: List[RecipeLayer] = field(default_factory=list)
     recipe_ratios_pct: List[Optional[float]] = field(default_factory=list)
     recipe_version_id: Optional[str] = None
+    recipe_version_status: Optional[str] = None
     process_route: Optional[str] = None
     hygiene_change_class: Optional[str] = None
+    material_lot_ids: List[Optional[str]] = field(default_factory=list)
+    quality_capability_req: Optional[str] = None
+    required_machine_features: List[str] = field(default_factory=list)
 
     # 排程结果（求解后填充）
     assigned_machine_id: Optional[str] = None
@@ -147,6 +151,9 @@ class BlownFilmMachineModel:
     recipe_standard_rates_kg_h: Dict[str, float] = field(default_factory=dict)
     process_routes_eligible: List[str] = field(default_factory=list)
     polymer_families_eligible: List[str] = field(default_factory=list)
+    feature_keys_eligible: List[str] = field(default_factory=list)
+    machine_recipe_eligible: Dict[str, bool] = field(default_factory=dict)
+    die_supported_max_width: Optional[int] = None
     capability_data_loaded: bool = False
 
     @classmethod

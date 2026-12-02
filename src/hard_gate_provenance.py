@@ -57,6 +57,16 @@ _SCREENING_CODE_PROVENANCE: Dict[str, Dict[str, Any]] = {
         "source_type": "PLANT_MASTER",
         "source_id": "machine_recipe_capabilities",
     },
+    "missing_recipe_version": {
+        "rule_id": "W3-GATE-RECIPE-VERSION",
+        "source_type": "PLANT_MASTER",
+        "source_id": "recipe_versions",
+    },
+    "recipe_version_not_approved": {
+        "rule_id": "W3-GATE-RECIPE-VERSION",
+        "source_type": "PLANT_MASTER",
+        "source_id": "recipe_versions.status",
+    },
     "no_eligible_machine": {
         "rule_id": "W3-GATE-MACHINE-ELIGIBILITY",
         "source_type": "PLANT_MASTER",
@@ -77,6 +87,26 @@ _ELIGIBILITY_CODE_PROVENANCE: Dict[str, Dict[str, Any]] = {
         "rule_id": "W3-GATE-CORONA-EQUIPMENT",
         "source_type": "PLANT_MASTER",
         "source_id": "machines.corona_capable",
+    },
+    "eligibility.machine_feature_missing": {
+        "rule_id": "W3-GATE-MACHINE-FEATURE",
+        "source_type": "PLANT_MASTER",
+        "source_id": "machine_feature_capability",
+    },
+    "eligibility.quality_capability_missing": {
+        "rule_id": "W3-GATE-QUALITY-CAPABILITY",
+        "source_type": "PLANT_MASTER",
+        "source_id": "machine_recipe_qualification",
+    },
+    "eligibility.recipe_qualification_missing": {
+        "rule_id": "W3-GATE-RECIPE-QUALIFICATION",
+        "source_type": "PLANT_MASTER",
+        "source_id": "machine_recipe_capability",
+    },
+    "eligibility.die_width_unreachable": {
+        "rule_id": "W3-GATE-DIE-WIDTH",
+        "source_type": "ENGINEERING",
+        "source_id": "machines.die_supported_max_width",
     },
     "eligibility.cleanroom_mismatch": {
         "rule_id": "W3-GATE-CLEANROOM",
