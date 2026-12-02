@@ -25,6 +25,7 @@ from src.config import (
     get_tardiness_weight,
 )
 from src.diagnostics import (
+    build_stability_reference_deviation_diagnostics,
     Diagnostic,
     DiagnosticEvidence,
     DiagnosticRecommendation,
@@ -982,6 +983,13 @@ class AdvancedMedicalAPS:
                 self.rolling_stability_policy,
             )
             result.solver_metrics["stability"] = dict(result.stability_metrics)
+            result.diagnostics.extend(
+                build_stability_reference_deviation_diagnostics(
+                    result,
+                    active_refs,
+                    self.rolling_stability_policy,
+                )
+            )
         else:
             result.stability_metrics = {"total": 0, "machine_change": 0, "start_shift": 0, "sequence_change": 0}
 

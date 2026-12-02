@@ -57,6 +57,7 @@ def export_schedule_json(result: ScheduleResult, path: str):
         "phase1_tardiness_score": result.phase1_score,
         "phase2_setup_score": result.phase2_score,
         "solver_metrics": solver_metrics,
+        "stability_metrics": getattr(result, "stability_metrics", {}) or {},
         "locked_task_protection": solver_metrics.get("locked_task_protection", {}),
         "adjustment_impact_summary": solver_metrics.get("adjustment_impact_summary", {}),
         "machines": {},

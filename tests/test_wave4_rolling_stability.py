@@ -158,6 +158,35 @@ def test_sensitivity_machine_penalty_monotonic():
     assert r0.stability_metrics["machine_change_count"] > r1.stability_metrics["machine_change_count"]
 
 
+def test_reference_deviation_diagnostic_on_machine_change():
+    order_a, order_b, m1, m2, refs = _two_machine_scenario()
+    mgr = SetupMatricesManager.empty_rules()
+    aps = AdvancedMedicalAPS(
+        mgr,
+        rolling_stability_policy={
+            "enabled": True,
+            "machine_change_penalty": 0,
+            "start_shift_penalty_per_min": 0,
+        },
+        solver_profile_policy={"time_limit_seconds": 30.0, "random_seed": 42},
+    )
+    result = aps.run(
+        [order_a, order_b],
+        [m1, m2],
+        reference_assignments=refs,
+        planning_anchor_mins=0,
+    )
+    dev = [
+        d for d in result.diagnostics if getattr(d, "code", None) == "stability.reference_deviation"
+    ]
+    assert dev, "expected stability.reference_deviation diagnostic"
+    ord_a = next(d for d in dev if d.entity_id == "ORD-A")
+    metrics = {e.metric: e.actual for e in ord_a.evidence}
+    assert metrics.get("reference_machine_id") == "M1"
+    assert metrics.get("scheduled_machine_id") == "M2"
+    assert int(metrics.get("stability_cost_contribution") or 0) >= 0
+
+
 def test_learned_rate_does_not_change_duration_without_adopt_flag():
     order = _order(total_quantity_kg=600)
     machine = _machine(recipe_standard_rates_kg_h={"RV-A": 100.0})

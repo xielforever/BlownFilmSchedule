@@ -411,18 +411,24 @@ class DatabaseManager:
     def ensure_wave2_schema(self) -> None:
         """Apply Wave 2 additive migrations (R201–R208) when present."""
         applied = []
-        with self.conn.cursor() as cur:
-            for path in WAVE2_MIGRATION_PATHS:
-                if not os.path.isfile(path):
-                    logger.warning("Wave 2 migration file missing: %s", path)
-                    continue
-                with open(path, "r", encoding="utf-8") as f:
-                    sql = f.read()
-                cur.execute(sql)
-                applied.append(os.path.basename(path))
-        if applied:
-            self.conn.commit()
-            logger.info("Wave 2 schema migrations applied: %s", ", ".join(applied))
+        try:
+            with self.conn.cursor() as cur:
+                for path in WAVE2_MIGRATION_PATHS:
+                    if not os.path.isfile(path):
+                        logger.warning("Wave 2 migration file missing: %s", path)
+                        continue
+                    with open(path, "r", encoding="utf-8") as f:
+                        sql = f.read()
+                    cur.execute(sql)
+                    applied.append(os.path.basename(path))
+            if applied:
+                self.conn.commit()
+                logger.info("Wave 2 schema migrations applied: %s", ", ".join(applied))
+        except psycopg2.errors.InsufficientPrivilege:
+            self.conn.rollback()
+            logger.warning(
+                "Wave 2 migration re-apply skipped (insufficient privilege; assuming schema ready)"
+            )
 
     def ensure_planning_schema(self):
         """Ensure planning lifecycle tables/columns exist on older databases."""
@@ -1694,3 +1700,32 @@ class DatabaseManager:
         self.conn.commit()
         logger.info("排程结果已入库: run_id=%d, %d 个任务", run_id, len(result.tasks))
         return run_id
+
+    def upsert_rate_observation(
+        self,
+        *,
+        machine_id: str,
+        recipe_version_id: str,
+        observed_rate_kg_h: float,
+        sample_count: int = 1,
+        confidence: float = 0.0,
+        source_type: str = "LEARNED",
+    ) -> dict:
+        from src.learned_stats import RateObservation, persist_rate_observation
+
+        try:
+            self.ensure_wave4_schema()
+        except psycopg2.errors.InsufficientPrivilege:
+            self.conn.rollback()
+        observation = RateObservation(
+            machine_id=machine_id,
+            recipe_version_id=recipe_version_id,
+            observed_rate_kg_h=float(observed_rate_kg_h),
+            sample_count=int(sample_count),
+            confidence=float(confidence),
+            source_type=source_type,
+        )
+        with self.conn.cursor() as cur:
+            payload = persist_rate_observation(cur, observation)
+        self.conn.commit()
+        return payload

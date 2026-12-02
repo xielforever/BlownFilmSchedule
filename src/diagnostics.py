@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
 from src.models import BlownFilmMachineModel, ProductionOrderModel
 from src.hard_gate_provenance import provenance_for_diagnostic_code, provenance_for_eligibility_code
@@ -15,6 +15,9 @@ from src.solver_domain import (
     order_grade_qualification_issues,
     order_process_route,
 )
+
+if TYPE_CHECKING:
+    from src.rolling_stability import ReferenceAssignment
 
 
 SEVERITIES = {"critical", "warning", "info"}
@@ -608,6 +611,68 @@ def build_material_shortage_diagnostics(shortages: Iterable[Any]) -> List[Diagno
                 DiagnosticEvidence("available_kg", available, "kg", entity_id=order_id),
             ],
         ))
+    return diagnostics
+
+
+def build_stability_reference_deviation_diagnostics(
+    result: Any,
+    references: Iterable["ReferenceAssignment"],
+    policy: Dict[str, Any],
+) -> List[Diagnostic]:
+    machine_penalty = int(policy.get("machine_change_penalty") or 0)
+    start_penalty = int(policy.get("start_shift_penalty_per_min") or 0)
+    by_order = {task.order.order_id: task for task in result.tasks}
+    diagnostics: List[Diagnostic] = []
+
+    for ref in references:
+        task = by_order.get(ref.order_id)
+        if not task:
+            continue
+        machine_changed = task.machine.machine_id != ref.machine_id
+        start_delta = abs(int(task.start_mins) - int(ref.start_mins))
+        if not machine_changed and start_delta == 0:
+            continue
+        contribution = start_delta * start_penalty
+        if machine_changed:
+            contribution += machine_penalty
+        diagnostics.append(
+            Diagnostic(
+                entity_type="order",
+                entity_id=ref.order_id,
+                severity="info",
+                category="stability",
+                code="stability.reference_deviation",
+                confidence="proven",
+                root_cause=(
+                    f"订单 {ref.order_id} 相对已发布参考任务偏移："
+                    f"机台 {ref.machine_id} → {task.machine.machine_id}，"
+                    f"开工差 {start_delta} 分钟。"
+                ),
+                evidence=[
+                    DiagnosticEvidence(
+                        "reference_machine_id", ref.machine_id, entity_id=ref.order_id
+                    ),
+                    DiagnosticEvidence(
+                        "scheduled_machine_id",
+                        task.machine.machine_id,
+                        entity_id=ref.order_id,
+                    ),
+                    DiagnosticEvidence(
+                        "reference_start_mins", ref.start_mins, "min", entity_id=ref.order_id
+                    ),
+                    DiagnosticEvidence(
+                        "scheduled_start_mins", task.start_mins, "min", entity_id=ref.order_id
+                    ),
+                    DiagnosticEvidence(
+                        "start_shift_mins", start_delta, "min", entity_id=ref.order_id
+                    ),
+                    DiagnosticEvidence(
+                        "stability_cost_contribution", contribution, entity_id=ref.order_id
+                    ),
+                ],
+                level="informational",
+            )
+        )
     return diagnostics
 
 
