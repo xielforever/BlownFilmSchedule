@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import psycopg2.extras
+
 from src.database import DatabaseManager
 from src.models import BlownFilmMachineModel
 from src.planner_db_regression import (
@@ -23,6 +25,10 @@ from src.planner_db_regression import (
 from src.solver_domain import SchedulingDomainContext, recipe_materials_for_product
 
 REGRESSION_PRODUCT_PREFIX = "REGRESSION-"
+
+
+def _dict_cursor(conn):
+    return conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
 
 
 def _required_env() -> dict[str, str | int]:
@@ -152,10 +158,10 @@ def run_checks() -> int:
         domain = db.scheduling_domain or SchedulingDomainContext()
         machine_list = _active_machines(machines) or machines
 
-        with db.conn.cursor() as cur:
+        with _dict_cursor(db.conn) as cur:
             product_type = _product_without_recipe(cur, recipes_map)
         if product_type.startswith(REGRESSION_PRODUCT_PREFIX):
-            with db.conn.cursor() as cur:
+            with _dict_cursor(db.conn) as cur:
                 _ensure_regression_product(cur, product_type)
             db.conn.rollback()
 
@@ -167,12 +173,12 @@ def run_checks() -> int:
         )
         results.append(("missing_recipe_no_fallback", passed, detail))
 
-        with db.conn.cursor() as cur:
+        with _dict_cursor(db.conn) as cur:
             grade_info = _blocking_material_grade(cur)
         if not grade_info:
             grade = f"{REGRESSION_PRODUCT_PREFIX}EXCLUDED-GRADE"
             status = "EXCLUDED_MEDICAL"
-            with db.conn.cursor() as cur:
+            with _dict_cursor(db.conn) as cur:
                 _ensure_regression_raw_material(cur, grade, status)
             db.conn.rollback()
             grade_ctx = SchedulingDomainContext(grade_qualification={grade: status})
