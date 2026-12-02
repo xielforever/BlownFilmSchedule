@@ -657,18 +657,47 @@ def _screening_machine_from_row(row) -> BlownFilmMachineModel:
     )
 
 
-def _load_screening_solver_policy(cur) -> dict[str, Any]:
+def _optional_sql_row(cur, savepoint: str, sql: str, params=None) -> dict[str, Any]:
+    """Run a read query without leaving the connection in an aborted transaction."""
+    cur.execute(f"SAVEPOINT {savepoint}")
     try:
-        cur.execute("""
+        if params is None:
+            cur.execute(sql)
+        else:
+            cur.execute(sql, params)
+        row = cur.fetchone() or {}
+        cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+        return dict(row)
+    except Exception:
+        cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        return {}
+
+
+def _load_screening_solver_policy(cur) -> dict[str, Any]:
+    row = _optional_sql_row(
+        cur,
+        "load_screening_solver_policy",
+        """
             SELECT legacy_hourly_rate_allowed,
                 medical_capability_strict,
                 material_constraint_enabled
             FROM schedule_settings
             WHERE id=TRUE
-        """)
-        row = cur.fetchone() or {}
-    except Exception:
-        row = {}
+        """,
+    )
+    if "material_constraint_enabled" not in row:
+        row = {
+            **row,
+            **_optional_sql_row(
+                cur,
+                "load_screening_solver_policy_mat",
+                """
+                    SELECT material_constraint_enabled
+                    FROM schedule_settings
+                    WHERE id=TRUE
+                """,
+            ),
+        }
     return {
         "legacy_hourly_rate_allowed": bool(row.get("legacy_hourly_rate_allowed", False)),
         "medical_capability_strict": bool(row.get("medical_capability_strict", True)),
@@ -677,8 +706,10 @@ def _load_screening_solver_policy(cur) -> dict[str, Any]:
 
 
 def _load_order_screening_policy(cur) -> dict[str, Any]:
-    try:
-        cur.execute("""
+    row = _optional_sql_row(
+        cur,
+        "load_order_screening_policy",
+        """
             SELECT screening_due_risk_min_slack_mins,
                 screening_due_risk_duration_multiplier,
                 screening_allowed_order_statuses,
@@ -688,10 +719,8 @@ def _load_order_screening_policy(cur) -> dict[str, Any]:
                 policy_version
             FROM schedule_settings
             WHERE id=TRUE
-        """)
-        row = cur.fetchone() or {}
-    except Exception:
-        row = {}
+        """,
+    )
     return {
         "due_risk_min_slack_mins": int(row.get("screening_due_risk_min_slack_mins") or 240),
         "due_risk_duration_multiplier": float(row.get("screening_due_risk_duration_multiplier") or 1.5),

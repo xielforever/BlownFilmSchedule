@@ -496,6 +496,33 @@ def test_orders_screening_endpoint_wires_domain_gates():
     assert "domain_context=domain_context" in source
 
 
+def test_load_screening_solver_policy_recovers_after_missing_columns():
+    from api.routers import orders as orders_router
+
+    class FakeCursor:
+        def __init__(self):
+            self._fetch = {}
+
+        def execute(self, sql, params=None):
+            normalized = " ".join(sql.split())
+            if normalized.startswith("SAVEPOINT") or normalized.startswith("RELEASE SAVEPOINT"):
+                return
+            if normalized.startswith("ROLLBACK TO SAVEPOINT"):
+                return
+            if "legacy_hourly_rate_allowed" in sql:
+                raise Exception("UndefinedColumn")
+            if "material_constraint_enabled" in sql:
+                self._fetch = {"material_constraint_enabled": False}
+
+        def fetchone(self):
+            return dict(self._fetch)
+
+    policy = orders_router._load_screening_solver_policy(FakeCursor())
+    assert policy["material_constraint_enabled"] is False
+    assert policy["legacy_hourly_rate_allowed"] is False
+    assert policy["medical_capability_strict"] is True
+
+
 def test_cleanroom_mismatch_blocks_eligibility():
     order = _order(cleanroom_req="Class_10K")
     machine = _machine(cleanroom_level="Class_100K")
