@@ -123,7 +123,8 @@ def _fetch_input_snapshot(
     cur.execute("""
         SELECT machine_id, status, cleanroom_level, layer_structure,
             die_diameter_mm, min_width, max_width, min_thickness,
-            max_thickness, hourly_output_kg, max_slitting_lanes
+            max_thickness, hourly_output_kg, max_slitting_lanes,
+            process_route, corona_capable
         FROM machines
         WHERE status='ACTIVE'
         ORDER BY machine_id
@@ -217,6 +218,7 @@ def _apply_schedule_policy_to_master_data(
     machines: List[BlownFilmMachineModel],
     orders: List[ProductionOrderModel],
     policy: Dict[str, bool],
+    domain_context=None,
 ) -> None:
     """Apply global scheduling switches to in-memory solver inputs."""
     if not policy.get("material_constraint_enabled", True):
@@ -269,7 +271,9 @@ def _apply_schedule_policy_to_master_data(
     for order in orders:
         due_mins = int(getattr(order, "due_date_mins", 0) or 0)
         material_available_mins = int(getattr(order, "material_available_mins", 0) or 0)
-        eligible_machine_count = sum(1 for machine in machines if machine.can_produce(order))
+        eligible_machine_count = sum(
+            1 for machine in machines if machine.can_produce(order, domain_context)
+        )
         force_must = (
             str(getattr(order, "order_class", "") or "").strip().upper() in force_must_order_classes
             or str(getattr(order, "customer_class", "") or "").strip().upper() in force_must_customer_classes
@@ -353,6 +357,8 @@ class DatabaseManager:
         self.wave2_plant_rule_provenance: Dict[str, dict] = {}
         self.wave2_snapshot_field_registry: List[dict] = []
         self.wave2_material_reservations: List[dict] = []
+        self.scheduling_domain = None
+        self.material_shortage_diagnostics: List = []
 
     def connect(self):
         """建立数据库连接"""
@@ -717,6 +723,7 @@ class DatabaseManager:
                 machine_recipe_caps=machine_recipe_caps,
             )
             self._load_wave2_master_data_extras(cur)
+            domain = self._load_scheduling_domain_context(cur, policy)
             orders = self._load_orders_from_db(
                 cur,
                 base,
@@ -724,8 +731,15 @@ class DatabaseManager:
                 recipe_layers_map=recipe_layers_map,
                 order_ids=order_ids,
                 order_statuses=order_statuses,
+                domain_context=domain,
             )
-            _apply_schedule_policy_to_master_data(machines, orders, policy)
+            self.scheduling_domain = domain
+            self.material_shortage_diagnostics = []
+            if policy.get("material_constraint_enabled", True):
+                from src.solver_domain import apply_material_reservations
+
+                self.material_shortage_diagnostics = apply_material_reservations(orders, domain)
+            _apply_schedule_policy_to_master_data(machines, orders, policy, domain)
 
         logger.info(
             "从数据库加载排程输入完成: machines=%d, orders=%d, recipes=%d",
@@ -891,6 +905,8 @@ class DatabaseManager:
             "manual_adjust_review_delay_threshold_mins": 0,
             "manual_adjust_review_setup_threshold_mins": 0,
             "manual_adjust_review_tardiness_threshold_mins": 0,
+            "legacy_hourly_rate_allowed": False,
+            "medical_capability_strict": True,
         }
         return {**defaults, **dict(row or {})}
 
@@ -961,6 +977,17 @@ class DatabaseManager:
                 setup_mgr.continuous_run_cleaning_time = mins
             else:
                 setup_mgr.gmp_clearance_matrix[(from_class, to_class)] = mins
+
+        if _table_exists(cur, "cleaning_clearance_matrix"):
+            cur.execute("""
+                SELECT from_hygiene_class, to_hygiene_class, clearance_time_mins
+                FROM cleaning_clearance_matrix
+                WHERE COALESCE(is_enabled, TRUE)=TRUE
+            """)
+            for r in cur.fetchall():
+                setup_mgr.hygiene_clearance_matrix[
+                    (r["from_hygiene_class"], r["to_hygiene_class"])
+                ] = int(r["clearance_time_mins"])
 
         cur.execute("""
             SELECT attribute, condition_desc, threshold_lower, threshold_upper,
@@ -1165,14 +1192,16 @@ class DatabaseManager:
                             reason="洁净车间每周固定微生物消杀与空载测试"
                         ))
 
+        process_route_map, polymer_map, capability_loaded = self._load_machine_capability_maps(cur)
         machines = []
         for r in machine_rows:
             machine_calendar = list(calendar_by_machine.get(r["machine_id"], []))
             machine_calendar.extend(weekly_windows)
             
             caps = (machine_recipe_caps or {}).get(r["machine_id"], {})
+            machine_id = r["machine_id"]
             machines.append(BlownFilmMachineModel(
-                machine_id=r["machine_id"],
+                machine_id=machine_id,
                 name=r["name"],
                 cleanroom_level=r["cleanroom_level"],
                 layer_structure=int(r["layer_structure"]),
@@ -1193,6 +1222,9 @@ class DatabaseManager:
                 process_route=r.get("process_route"),
                 corona_capable=bool(r.get("corona_capable")) if r.get("corona_capable") is not None else False,
                 recipe_standard_rates_kg_h=dict(caps),
+                process_routes_eligible=list(process_route_map.get(machine_id, [])),
+                polymer_families_eligible=list(polymer_map.get(machine_id, [])),
+                capability_data_loaded=bool(capability_loaded.get(machine_id)),
             ))
         return machines
 
@@ -1204,6 +1236,7 @@ class DatabaseManager:
         recipe_layers_map: Optional[Dict[str, List[RecipeLayer]]] = None,
         order_ids: Optional[List[str]] = None,
         order_statuses: Optional[Tuple[str, ...]] = None,
+        domain_context=None,
     ) -> List[ProductionOrderModel]:
         statuses = tuple(order_statuses or ("PENDING", "SCHEDULED"))
         params = [list(statuses)]
@@ -1222,11 +1255,19 @@ class DatabaseManager:
         orders = []
         layers_by_product = recipe_layers_map or {}
         for r in cur.fetchall():
-            recipe_materials = recipes_map.get(r["product_type"], ["Standard_Med_LDPE"])
+            recipe_materials = list(recipes_map.get(r["product_type"]) or [])
             recipe_layers = list(layers_by_product.get(r["product_type"], []))
             recipe_ratios = [layer.ratio_pct for layer in recipe_layers]
             if not recipe_ratios and recipe_materials:
                 recipe_ratios = [None] * len(recipe_materials)
+            recipe_version_id = None
+            if recipe_layers and recipe_layers[0].recipe_version_id:
+                recipe_version_id = recipe_layers[0].recipe_version_id
+            process_route = (
+                domain_context.recipe_process_route_by_product.get(r["product_type"])
+                if domain_context
+                else None
+            )
             orders.append(ProductionOrderModel(
                 order_id=r["order_id"],
                 product_type=r["product_type"],
@@ -1252,8 +1293,43 @@ class DatabaseManager:
                 recipe_materials=recipe_materials,
                 recipe_layers=recipe_layers,
                 recipe_ratios_pct=recipe_ratios,
+                recipe_version_id=recipe_version_id,
+                process_route=process_route,
+                hygiene_change_class=r.get("hygiene_change_class"),
             ))
         return orders
+
+    def _load_scheduling_domain_context(self, cur, policy: dict):
+        from src.scheduling_domain_loader import load_scheduling_domain_context
+
+        return load_scheduling_domain_context(cur, policy)
+
+    def _load_machine_capability_maps(self, cur) -> Tuple[Dict[str, List[str]], Dict[str, List[str]], Dict[str, bool]]:
+        process_routes: Dict[str, List[str]] = {}
+        polymers: Dict[str, List[str]] = {}
+        loaded: Dict[str, bool] = {}
+        if not _table_exists(cur, "machine_process_capability"):
+            return process_routes, polymers, loaded
+        cur.execute("""
+            SELECT machine_id, process_route
+            FROM machine_process_capability
+            WHERE COALESCE(eligible, TRUE)=TRUE
+        """)
+        for row in cur.fetchall():
+            mid = str(row["machine_id"])
+            loaded[mid] = True
+            process_routes.setdefault(mid, []).append(str(row["process_route"]))
+        if _table_exists(cur, "machine_material_capability"):
+            cur.execute("""
+                SELECT machine_id, polymer_family
+                FROM machine_material_capability
+                WHERE COALESCE(eligible, TRUE)=TRUE
+            """)
+            for row in cur.fetchall():
+                mid = str(row["machine_id"])
+                loaded[mid] = True
+                polymers.setdefault(mid, []).append(str(row["polymer_family"]))
+        return process_routes, polymers, loaded
 
     @staticmethod
     def _dt_to_mins(value, base: datetime.datetime) -> int:
@@ -1521,10 +1597,11 @@ class DatabaseManager:
             normalized_order_ids = [order_id for order_id in dict.fromkeys(selected_order_ids or []) if order_id]
             if normalized_order_ids:
                 with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as order_cur:
-                    order_cur.execute("""
-                        SELECT order_id, product_type, target_width, target_thickness,
-                            total_quantity_kg, cleanroom_req, order_class, due_date,
-                            material_available_time, status, priority_override, updated_at
+                    from src.snapshotting import production_order_snapshot_select_sql
+
+                    cols = production_order_snapshot_select_sql()
+                    order_cur.execute(f"""
+                        SELECT order_id, updated_at, {cols}
                         FROM production_orders
                         WHERE order_id = ANY(%s)
                     """, (normalized_order_ids,))

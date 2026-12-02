@@ -176,8 +176,8 @@ class BlownFilmDataIngestionPipeline:
         for _, row in df.iterrows():
             prod_type = str(row[df.columns[1]]).strip()
 
-            # 配方挂载：从配方表关联，缺失时安全降级
-            recipe_materials = recipes_map.get(prod_type, ["Standard_Med_LDPE"])
+            # 配方挂载：缺失产品类型时不使用合成回退（Wave 3）
+            recipe_materials = list(recipes_map.get(prod_type) or [])
 
             # 时钟换算
             order_date_mins = self._parse_time_to_mins(row[df.columns[6]])

@@ -90,6 +90,22 @@ class SetupCalculator:
         self.mgr = setup_mgr
         self.scrap_weights = scrap_weights
 
+    def _gmp_setup_minutes(
+        self,
+        prev_order: Optional[ProductionOrderModel],
+        next_order: ProductionOrderModel,
+        *,
+        class_from: str,
+        class_to: str,
+    ) -> int:
+        hygiene_from = None if prev_order is None else prev_order.hygiene_change_class
+        hygiene_to = next_order.hygiene_change_class
+        if self.mgr.hygiene_clearance_matrix and (hygiene_from or hygiene_to):
+            from_key = hygiene_from or "INIT"
+            to_key = hygiene_to or from_key
+            return self.mgr.get_hygiene_clearance_time(from_key, to_key)
+        return self.mgr.get_gmp_clearance_time(class_from, class_to)
+
     def calculate_setup_time(
         self,
         prev_order: Optional[ProductionOrderModel],
@@ -128,9 +144,11 @@ class SetupCalculator:
         setup = 0
 
         # 1. 材质切换（并发 Max）：多螺杆并行清洗，取最慢层
+        from src.solver_domain import align_layer_materials
+
+        m_from, _, m_to = align_layer_materials(m_from, m_to)
         mat_times = []
-        num_layers = min(len(m_from), len(m_to))
-        for l in range(num_layers):
+        for l in range(len(m_from)):
             t_layer = self.mgr.get_material_switch_time(m_from[l], m_to[l])
             mat_times.append(t_layer)
         if mat_times:
@@ -151,8 +169,10 @@ class SetupCalculator:
         # 5. 卷芯管径切换
         setup += self.mgr.get_core_size_change_time(r_from, r_to)
 
-        # 6. GMP 合规清场
-        setup += self.mgr.get_gmp_clearance_time(class_from, class_to)
+        # 6. GMP 合规清场（优先 hygiene_change_class 矩阵）
+        setup += self._gmp_setup_minutes(
+            prev_order, next_order, class_from=class_from, class_to=class_to
+        )
 
         return setup
 
@@ -198,9 +218,11 @@ class SetupCalculator:
                 **evidence,
             })
 
+        from src.solver_domain import align_layer_materials
+
+        m_from, _, m_to = align_layer_materials(m_from, m_to)
         mat_times = []
-        num_layers = min(len(m_from), len(m_to))
-        for layer in range(num_layers):
+        for layer in range(len(m_from)):
             mat_times.append(self.mgr.get_material_switch_time(m_from[layer], m_to[layer]))
         material_mins = max(mat_times) if mat_times else 0
         add_component(
@@ -243,11 +265,16 @@ class SetupCalculator:
             from_core=r_from,
             to_core=r_to,
         )
+        gmp_mins = self._gmp_setup_minutes(
+            prev_order, next_order, class_from=class_from, class_to=class_to
+        )
         add_component(
             "gmp",
-            self.mgr.get_gmp_clearance_time(class_from, class_to),
+            gmp_mins,
             from_order_class=class_from,
             to_order_class=class_to,
+            from_hygiene_class=None if prev_order is None else prev_order.hygiene_change_class,
+            to_hygiene_class=next_order.hygiene_change_class,
         )
 
         total = sum(component["minutes"] for component in components)
@@ -285,9 +312,11 @@ class SetupCalculator:
 
         scrap = 0.0
 
+        from src.solver_domain import align_layer_materials
+
+        m_from, _, m_to = align_layer_materials(m_from, m_to)
         # 1. 材质切换废料（逐层 Sum，非 Max）
-        num_layers = min(len(m_from), len(m_to))
-        for l in range(num_layers):
+        for l in range(len(m_from)):
             configured_scrap = self.mgr.get_material_switch_scrap(m_from[l], m_to[l])
             if configured_scrap is not None:
                 scrap += configured_scrap
@@ -352,11 +381,15 @@ class AdvancedMedicalAPS:
         mode = str(policy.get("enforcement_mode") or "publish_blocker")
         if mode not in {"hard", "publish_blocker", "experimental_disabled"}:
             mode = "publish_blocker"
-        return {
+        normalized = {
             "limit_mins": max(1, int(policy.get("limit_mins") or CONTINUOUS_RUN_LIMIT_MINUTES)),
             "cleaning_mins": max(0, int(policy.get("cleaning_mins") or MANDATORY_CLEANING_DURATION_MINUTES)),
             "enforcement_mode": mode,
         }
+        provenance = policy.get("provenance")
+        if isinstance(provenance, dict) and provenance:
+            normalized["provenance"] = provenance
+        return normalized
 
     @staticmethod
     def _normalize_solver_quality_policy(policy: Optional[Dict]) -> Dict:
@@ -631,6 +664,7 @@ class AdvancedMedicalAPS:
         orders: List[ProductionOrderModel],
         machines: List[BlownFilmMachineModel],
         locked_tasks: Optional[List[ScheduledTask]] = None,
+        domain_context=None,
     ) -> ScheduleResult:
         """执行两阶段分层求解，返回排程结果"""
         if hasattr(self.setup_mgr, "reset_runtime_observations"):
@@ -649,7 +683,10 @@ class AdvancedMedicalAPS:
         schedulable_orders: List[ProductionOrderModel] = []
         blocked_log_lines: List[str] = []
         for order_item in original_orders:
-            fits = [evaluate_machine_fit(order_item, m) for m in machines]
+            fits = [
+                evaluate_machine_fit(order_item, m, domain_context=domain_context)
+                for m in machines
+            ]
             if any(fit.eligible for fit in fits):
                 if self._is_planning_window_deferred(order_item):
                     result.deferred_orders.append({

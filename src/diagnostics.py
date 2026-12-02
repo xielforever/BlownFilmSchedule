@@ -7,6 +7,14 @@ import re
 from typing import Any, Dict, Iterable, List, Optional
 
 from src.models import BlownFilmMachineModel, ProductionOrderModel
+from src.hard_gate_provenance import provenance_for_diagnostic_code, provenance_for_eligibility_code
+from src.solver_domain import (
+    SchedulingDomainContext,
+    machine_supports_polymer,
+    machine_supports_process_route,
+    order_grade_qualification_issues,
+    order_process_route,
+)
 
 
 SEVERITIES = {"critical", "warning", "info"}
@@ -58,6 +66,7 @@ class Diagnostic:
     id: Optional[str] = None
     display_title: Optional[str] = None
     level: Optional[str] = None
+    rule_provenance: Optional[Dict[str, Any]] = None
 
     def to_dict(self, run_id: Optional[int] = None) -> Dict[str, Any]:
         effective_run_id = self.run_id if run_id is None else run_id
@@ -83,6 +92,10 @@ class Diagnostic:
         }
         if self.level:
             data["level"] = self.level
+        if self.rule_provenance:
+            data["rule_provenance"] = self.rule_provenance
+        elif self.code:
+            data["rule_provenance"] = provenance_for_diagnostic_code(self.code)
         return data
 
 
@@ -91,6 +104,7 @@ class MachineFitIssue:
     code: str
     root_cause: str
     evidence: List[DiagnosticEvidence]
+    rule_provenance: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -114,35 +128,109 @@ def diagnostic_id(
     return "-".join(_slug(part) for part in parts if part)
 
 
+def _machine_fit_issue(code: str, root_cause: str, evidence: List[DiagnosticEvidence]) -> MachineFitIssue:
+    return MachineFitIssue(
+        code=code,
+        root_cause=root_cause,
+        evidence=evidence,
+        rule_provenance=provenance_for_eligibility_code(code),
+    )
+
+
 def evaluate_machine_fit(
     order: ProductionOrderModel,
     machine: BlownFilmMachineModel,
+    domain_context: Optional[SchedulingDomainContext] = None,
 ) -> MachineFitResult:
     """Return hard eligibility blockers for an order-machine pair."""
 
     issues: List[MachineFitIssue] = []
 
+    for qual_code in order_grade_qualification_issues(order, domain_context):
+        code = f"eligibility.{qual_code}"
+        issues.append(_machine_fit_issue(
+            code,
+            f"订单 {order.order_id} 配方原料资质不满足商业医疗订单要求（{qual_code}）。",
+            [DiagnosticEvidence("qualification_code", qual_code, entity_id=order.order_id)],
+        ))
+        break
+
+    process_route = order_process_route(order, domain_context)
+    if process_route:
+        if not machine_supports_process_route(machine, process_route):
+            if machine.capability_data_loaded or machine.process_route or machine.process_routes_eligible:
+                issues.append(_machine_fit_issue(
+                    "eligibility.process_route_mismatch",
+                    (
+                        f"{machine.machine_id} 不支持工艺路线 {process_route}，"
+                        f"订单 {order.order_id} 无法在该机排产。"
+                    ),
+                    [
+                        DiagnosticEvidence("process_route", process_route, entity_id=order.order_id),
+                        DiagnosticEvidence("machine_process_route", machine.process_route, entity_id=machine.machine_id),
+                    ],
+                ))
+            elif domain_context and domain_context.medical_capability_strict and order.cleanroom_req == "Class_10K":
+                issues.append(_machine_fit_issue(
+                    "eligibility.capability_data_missing",
+                    (
+                        f"{machine.machine_id} 缺少工艺路线能力数据，"
+                        f"医疗订单 {order.order_id} 不能默认放行。"
+                    ),
+                    [
+                        DiagnosticEvidence("process_route", process_route, entity_id=order.order_id),
+                        DiagnosticEvidence("machine_id", machine.machine_id),
+                    ],
+                ))
+
+    if order.corona_req and not machine.corona_capable:
+        issues.append(_machine_fit_issue(
+            "eligibility.corona_required",
+            (
+                f"订单 {order.order_id} 需要电晕处理，"
+                f"{machine.machine_id} 不具备电晕能力。"
+            ),
+            [
+                DiagnosticEvidence("corona_req", True, entity_id=order.order_id),
+                DiagnosticEvidence("corona_capable", machine.corona_capable, entity_id=machine.machine_id),
+            ],
+        ))
+
+    if domain_context and domain_context.polymer_family_by_grade and machine.capability_data_loaded:
+        for grade in order.recipe_materials:
+            family = domain_context.polymer_family_by_grade.get(grade)
+            if family and not machine_supports_polymer(machine, family):
+                issues.append(_machine_fit_issue(
+                    "eligibility.polymer_family_mismatch",
+                    f"{machine.machine_id} 不支持材料族 {family}（牌号 {grade}）。",
+                    [
+                        DiagnosticEvidence("material_grade", grade, entity_id=order.order_id),
+                        DiagnosticEvidence("polymer_family", family),
+                    ],
+                ))
+                break
+
     if order.cleanroom_req == "Class_10K" and machine.cleanroom_level == "Class_100K":
-        issues.append(MachineFitIssue(
-            code="eligibility.cleanroom_mismatch",
-            root_cause=(
+        issues.append(_machine_fit_issue(
+            "eligibility.cleanroom_mismatch",
+            (
                 f"{machine.machine_id} 洁净等级为 {machine.cleanroom_level}，"
                 f"不满足订单 {order.order_id} 的 {order.cleanroom_req} 要求。"
             ),
-            evidence=[
+            [
                 DiagnosticEvidence("order_cleanroom", order.cleanroom_req, entity_id=order.order_id),
                 DiagnosticEvidence("machine_cleanroom", machine.cleanroom_level, entity_id=machine.machine_id),
             ],
         ))
 
     if order.target_width < machine.min_width or order.target_width > machine.max_width:
-        issues.append(MachineFitIssue(
-            code="eligibility.width_out_of_range",
-            root_cause=(
+        issues.append(_machine_fit_issue(
+            "eligibility.width_out_of_range",
+            (
                 f"{machine.machine_id} 幅宽能力 {machine.min_width}-{machine.max_width}mm，"
                 f"不覆盖订单 {order.order_id} 的 {order.target_width}mm。"
             ),
-            evidence=[
+            [
                 DiagnosticEvidence("target_width", order.target_width, "mm", entity_id=order.order_id),
                 DiagnosticEvidence(
                     "machine_width_range",
@@ -157,13 +245,13 @@ def evaluate_machine_fit(
         order.target_thickness < machine.min_thickness
         or order.target_thickness > machine.max_thickness
     ):
-        issues.append(MachineFitIssue(
-            code="eligibility.thickness_out_of_range",
-            root_cause=(
+        issues.append(_machine_fit_issue(
+            "eligibility.thickness_out_of_range",
+            (
                 f"{machine.machine_id} 厚度能力 {machine.min_thickness}-{machine.max_thickness}um，"
                 f"不覆盖订单 {order.order_id} 的 {order.target_thickness}um。"
             ),
-            evidence=[
+            [
                 DiagnosticEvidence("target_thickness", order.target_thickness, "um", entity_id=order.order_id),
                 DiagnosticEvidence(
                     "machine_thickness_range",
@@ -175,13 +263,13 @@ def evaluate_machine_fit(
         ))
 
     if len(order.recipe_materials) > machine.layer_structure:
-        issues.append(MachineFitIssue(
-            code="eligibility.layer_mismatch",
-            root_cause=(
+        issues.append(_machine_fit_issue(
+            "eligibility.layer_mismatch",
+            (
                 f"{machine.machine_id} 为 {machine.layer_structure} 层机，"
                 f"订单 {order.order_id} 需要 {len(order.recipe_materials)} 层配方。"
             ),
-            evidence=[
+            [
                 DiagnosticEvidence("order_layers", len(order.recipe_materials), entity_id=order.order_id),
                 DiagnosticEvidence("machine_layers", machine.layer_structure, entity_id=machine.machine_id),
             ],
@@ -263,6 +351,7 @@ def build_infeasible_order_diagnostic(
         evidence=evidence,
         recommendations=_eligibility_recommendations(order.order_id, primary_code),
         display_title=f"{order.order_id} 无可用机台",
+        rule_provenance=provenance_for_diagnostic_code(primary_code),
     )
 
 
@@ -491,12 +580,45 @@ def build_machine_diagnostics(
     return diagnostics
 
 
+def build_material_shortage_diagnostics(shortages: Iterable[Any]) -> List[Diagnostic]:
+    diagnostics: List[Diagnostic] = []
+    for row in shortages or []:
+        order_id = getattr(row, "order_id", None) or (row.get("order_id") if isinstance(row, dict) else None)
+        grade = getattr(row, "material_grade", None) or (row.get("material_grade") if isinstance(row, dict) else None)
+        required = getattr(row, "required_kg", None) or (row.get("required_kg") if isinstance(row, dict) else None)
+        available = getattr(row, "available_kg", None) or (row.get("available_kg") if isinstance(row, dict) else None)
+        if not order_id or not grade:
+            continue
+        diagnostics.append(Diagnostic(
+            entity_type="order",
+            entity_id=str(order_id),
+            severity="critical",
+            category="material",
+            code="material_shortage",
+            confidence="proven",
+            root_cause=(
+                f"订单 {order_id} 牌号 {grade} 需求 {required}kg，"
+                f"已放行库存仅 {available}kg。"
+            ),
+            level="publish_blocker",
+            rule_provenance=provenance_for_diagnostic_code("material_shortage"),
+            evidence=[
+                DiagnosticEvidence("material_grade", grade, entity_id=order_id),
+                DiagnosticEvidence("required_kg", required, "kg", entity_id=order_id),
+                DiagnosticEvidence("available_kg", available, "kg", entity_id=order_id),
+            ],
+        ))
+    return diagnostics
+
+
 def build_result_diagnostics(
     result: Any,
     orders: Iterable[ProductionOrderModel],
     machines: Iterable[BlownFilmMachineModel],
+    material_shortages: Optional[Iterable[Any]] = None,
 ) -> List[Diagnostic]:
     diagnostics: List[Diagnostic] = []
+    diagnostics.extend(build_material_shortage_diagnostics(material_shortages or []))
 
     for task in result.tasks:
         late_diag = build_lateness_diagnostic(task)

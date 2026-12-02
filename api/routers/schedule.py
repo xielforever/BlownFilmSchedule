@@ -37,11 +37,13 @@ from src.order_screening import DEFAULT_SCREENING_POLICY, build_screening_snapsh
 from src.models import ProductionOrderModel
 from src.scheduler import AdvancedMedicalAPS, ScheduledTask, SetupCalculator
 from src.snapshotting import (
+    ORDER_SNAPSHOT_FIELDS,
     build_input_snapshot,
     build_machine_capability_snapshot,
     build_maintenance_calendar_snapshot,
     build_process_snapshot,
     build_rule_matrix_snapshot,
+    production_order_snapshot_select_sql,
     stable_hash,
 )
 
@@ -65,18 +67,6 @@ _CURRENT_JOB = {
     "stderr_tail": "",
     "diagnostics": [],
 }
-ORDER_SNAPSHOT_FIELDS = (
-    "product_type",
-    "target_width",
-    "target_thickness",
-    "total_quantity_kg",
-    "cleanroom_req",
-    "order_class",
-    "due_date",
-    "material_available_time",
-    "status",
-    "priority_override",
-)
 VALIDATION_SUMMARY_VERSION = "preplan-validation-v1"
 VALIDATION_LEVELS = {"info", "warning", "publish_blocker", "invalid"}
 VALIDATION_BLOCKING_LEVELS = {"publish_blocker", "invalid"}
@@ -946,18 +936,25 @@ def _policy_snapshot_validation_item(saved: dict | None, current: dict | None) -
     return _validation_item("error", "policy_snapshot_stale", message)
 
 
-def _continuous_run_policy(settings: dict, setup_mgr) -> dict[str, Any]:
+def _continuous_run_policy(
+    settings: dict,
+    setup_mgr,
+    plant_rule_provenance: dict | None = None,
+) -> dict[str, Any]:
+    from src.plant_rule_provenance import enrich_continuous_run_policy
+
     settings_cleaning_mins = settings.get("mandatory_cleaning_duration_minutes")
     setup_cleaning_mins = getattr(setup_mgr, "continuous_run_cleaning_time", 0)
     if setup_cleaning_mins and (settings_cleaning_mins is None or settings_cleaning_mins == 90):
         cleaning_mins = setup_cleaning_mins
     else:
         cleaning_mins = settings_cleaning_mins if settings_cleaning_mins is not None else 90
-    return {
+    base = {
         "limit_mins": int(settings.get("continuous_run_limit_mins") or CONTINUOUS_RUN_LIMIT_MINUTES),
         "cleaning_mins": int(cleaning_mins),
         "enforcement_mode": str(settings.get("continuous_run_enforcement_mode") or "publish_blocker"),
     }
+    return enrich_continuous_run_policy(base, plant_rule_provenance)
 
 
 def _order_screening_policy(settings: dict) -> dict[str, Any]:
@@ -977,6 +974,31 @@ def _order_screening_policy(settings: dict) -> dict[str, Any]:
             "screening_required_positive_order_fields",
         ),
     }
+
+
+def _material_shortage_order_ids(manager) -> set[str] | None:
+    diagnostics = getattr(manager, "material_shortage_diagnostics", None) or []
+    ids = {row.order_id for row in diagnostics if getattr(row, "order_id", None)}
+    return ids or None
+
+
+def _screen_orders_for_preplan(
+    manager,
+    orders,
+    machines,
+    order_ids: list[str],
+    settings: dict,
+) -> dict:
+    """Run order screening with DB scheduling domain gates (preplan/publish path)."""
+    return screen_orders(
+        orders,
+        machines,
+        status_by_order_id={order_id: "PENDING" for order_id in order_ids},
+        scope="preplan",
+        screening_policy=_order_screening_policy(settings),
+        domain_context=getattr(manager, "scheduling_domain", None),
+        material_shortage_order_ids=_material_shortage_order_ids(manager),
+    )
 
 
 def _datetime_to_baseline_mins(value: datetime | None) -> int:
@@ -1131,7 +1153,11 @@ def _load_order_what_if_context(db, order_id: str) -> dict[str, Any]:
     }
 
 
-def _build_scheduler(setup_mgr, settings: dict) -> AdvancedMedicalAPS:
+def _build_scheduler(
+    setup_mgr,
+    settings: dict,
+    plant_rule_provenance: dict | None = None,
+) -> AdvancedMedicalAPS:
     tardiness_weights = {
         "vip_urgent": int(settings.get("tardiness_weight_vip_urgent", 100)),
         "high": int(settings.get("tardiness_weight_high", 50)),
@@ -1146,7 +1172,7 @@ def _build_scheduler(setup_mgr, settings: dict) -> AdvancedMedicalAPS:
     }
     return AdvancedMedicalAPS(
         setup_mgr,
-        continuous_run_policy=_continuous_run_policy(settings, setup_mgr),
+        continuous_run_policy=_continuous_run_policy(settings, setup_mgr, plant_rule_provenance),
         solver_quality_policy={
             "phase2_feasible_tardiness_tolerance_mins": int(
                 settings.get("phase2_feasible_tardiness_tolerance_mins") or 0
@@ -2195,28 +2221,86 @@ def _raise_if_unpublishable(validation: dict[str, Any]) -> None:
     )
 
 
-def _diagnostic_validation_items(diagnostics: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _diagnostic_validation_items(
+    diagnostics: list[dict[str, Any]],
+    *,
+    scheduled_order_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     items = []
     publish_validation_diagnostic_codes = {
         "maintenance.continuous_run_cleaning_required",
         "maintenance.continuous_run_experimental_disabled",
+        "material_shortage",
     }
     for diagnostic in diagnostics or []:
-        if diagnostic.get("code") not in publish_validation_diagnostic_codes:
-            continue
+        code = diagnostic.get("code")
         level = diagnostic.get("level") or (
             "publish_blocker" if diagnostic.get("severity") == "critical" else "warning"
         )
         if level not in VALIDATION_LEVELS:
             level = "publish_blocker"
+        category = diagnostic.get("category")
+        entity_type = diagnostic.get("entity_type")
+        if code not in publish_validation_diagnostic_codes:
+            if not (
+                level in VALIDATION_BLOCKING_LEVELS
+                and entity_type == "order"
+                and category in {"material", "eligibility"}
+            ):
+                continue
+        order_id = diagnostic.get("entity_id") if entity_type == "order" else None
+        if order_id and scheduled_order_ids is not None and order_id not in scheduled_order_ids:
+            continue
+        message = diagnostic.get("root_cause") or (
+            "连续运行清场规则未满足。" if code in {
+                "maintenance.continuous_run_cleaning_required",
+                "maintenance.continuous_run_experimental_disabled",
+            } else "订单存在发布阻断诊断。"
+        )
         items.append(_validation_item(
             "error" if level in VALIDATION_BLOCKING_LEVELS else level,
-            diagnostic.get("code"),
-            diagnostic.get("root_cause") or "连续运行清场规则未满足。",
-            machine_id=diagnostic.get("entity_id"),
+            code,
+            message,
+            order_id=order_id,
+            machine_id=diagnostic.get("entity_id") if entity_type != "order" else None,
             level=level,
         ))
     return items
+
+
+def _scheduled_order_screening_validation_items(
+    db,
+    cur,
+    settings: dict[str, Any],
+    tasks: list[dict[str, Any]],
+    lifecycle_status: str,
+) -> list[dict[str, Any]]:
+    if lifecycle_status not in {"DRAFT", "VALIDATED"}:
+        return []
+    order_ids = sorted({task["order_id"] for task in tasks if task.get("order_id")})
+    if not order_ids:
+        return []
+    from src.publish_domain_gates import screening_blocker_validation_items
+
+    scheduled_ids = set(order_ids)
+    machines, orders, _, _ = db.load_master_data(
+        order_ids=order_ids,
+        ensure_rule_schema=False,
+    )
+    screening = screen_orders(
+        orders,
+        machines,
+        status_by_order_id={order_id: "PENDING" for order_id in order_ids},
+        screening_policy=_order_screening_policy(settings),
+        domain_context=getattr(db, "scheduling_domain", None),
+        material_shortage_order_ids=_material_shortage_order_ids(db),
+    )
+    return screening_blocker_validation_items(
+        screening.get("items") or [],
+        scheduled_ids,
+        prohibited_codes=_order_screening_policy(settings).get("prohibited_override_codes"),
+        validation_item_factory=_validation_item,
+    )
 
 
 def _unplaced_solver_failed_validation_items(unplaced_orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2548,10 +2632,9 @@ def _current_order_snapshot_map(cur, order_ids: list[str]) -> dict[str, dict[str
     order_ids = [order_id for order_id in dict.fromkeys(order_ids or []) if order_id]
     if not order_ids:
         return {}
-    cur.execute("""
-        SELECT order_id, product_type, target_width, target_thickness,
-            total_quantity_kg, cleanroom_req, order_class, due_date,
-            material_available_time, status, priority_override, updated_at
+    snapshot_cols = production_order_snapshot_select_sql()
+    cur.execute(f"""
+        SELECT order_id, updated_at, {snapshot_cols}
         FROM production_orders
         WHERE order_id = ANY(%s)
     """, (order_ids,))
@@ -2883,16 +2966,25 @@ def _load_preplan_validation(db, run_id: int):
     """, (run_id,))
     tasks = cur.fetchall()
     items = []
+    settings = _get_schedule_settings(db)
 
     params = _normalize_json(run_row.get("solver_params") if run_row else None, {}) or {}
-    items.extend(_diagnostic_validation_items(params.get("diagnostics") or []))
+    scheduled_order_ids = {task["order_id"] for task in tasks if task.get("order_id")}
+    items.extend(
+        _diagnostic_validation_items(
+            params.get("diagnostics") or [],
+            scheduled_order_ids=scheduled_order_ids or None,
+        )
+    )
     items.extend(_unplaced_solver_failed_validation_items(params.get("unplaced_solver_failed_orders") or []))
     items.extend(_candidate_acceptance_validation_items(params))
+    items.extend(
+        _scheduled_order_screening_validation_items(db, cur, settings, tasks, lifecycle_status)
+    )
     summary = params.get("summary") or {}
     selected_ids = params.get("selected_order_ids") or []
     saved_snapshots = params.get("order_snapshots") or []
     saved_input_snapshot = params.get("input_snapshot")
-    settings = _get_schedule_settings(db)
     if lifecycle_status in {"DRAFT", "VALIDATED"}:
         current_policy_snapshot = _policy_snapshot(settings, _load_rule_state_counts(db))
         policy_item = _policy_snapshot_validation_item(params.get("policy_snapshot"), current_policy_snapshot)
@@ -4459,16 +4551,18 @@ def create_preplan(
         not_loaded = [order_id for order_id in order_ids if order_id not in loaded_ids]
         if not_loaded:
             raise HTTPException(status_code=400, detail=f"订单未进入排程输入: {', '.join(not_loaded[:5])}")
-        screening = screen_orders(
-            orders,
-            machines,
-            status_by_order_id={order_id: "PENDING" for order_id in order_ids},
-            scope="preplan",
-            screening_policy=_order_screening_policy(settings),
+        screening = _screen_orders_for_preplan(
+            manager, orders, machines, order_ids, settings
         )
         override_audits = _load_latest_formal_screening_overrides(cur, order_ids)
         _raise_for_blocked_preplan_orders(screening, override_audits)
-        aps = _build_scheduler(setup_mgr, settings)
+        provenance = getattr(manager, "wave2_plant_rule_provenance", None)
+        policy_snapshot["continuous_run"] = _continuous_run_policy(
+            settings,
+            setup_mgr,
+            provenance,
+        )
+        aps = _build_scheduler(setup_mgr, settings, provenance)
         locked_tasks = _load_preplan_locked_tasks(cur, orders, machines)
         result = aps.run(orders, machines, locked_tasks=locked_tasks)
         run_id = manager.save_schedule_result(

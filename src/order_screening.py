@@ -11,8 +11,14 @@ from src.diagnostics import (
     build_infeasible_order_diagnostic,
     evaluate_machine_fit,
 )
+from src.hard_gate_provenance import provenance_for_screening_code
 from src.models import BlownFilmMachineModel, ProductionOrderModel
 from src.snapshotting import stable_hash
+from src.solver_domain import (
+    SchedulingDomainContext,
+    order_grade_qualification_issues,
+    resolve_duration_rate_kg_h,
+)
 
 
 DEFAULT_SCREENING_POLICY = {
@@ -25,6 +31,11 @@ DEFAULT_SCREENING_POLICY = {
         "invalid_order_data",
         "no_eligible_machine",
         "status_not_pending",
+        "medical_grade_excluded",
+        "grade_unknown",
+        "medical_grade_trial_only",
+        "material_shortage",
+        "missing_machine_recipe_rate",
     ],
     "restricted_override_codes": [
         "material_not_ready",
@@ -250,13 +261,29 @@ def _item(
         "recommendations": recommendations or _screening_recommendations(order.order_id, code, diagnostic_code),
     }
     item["override_decision"] = override_decision_for_screening_item(item, override_policy)
+    if screening_status in {"blocked", "risk"} or code not in {"ready"}:
+        item["rule_provenance"] = provenance_for_screening_code(code, diagnostic_code)
     return item
 
 
-def _best_duration(order: ProductionOrderModel, machines: list[BlownFilmMachineModel]) -> Optional[int]:
+def _best_duration(
+    order: ProductionOrderModel,
+    machines: list[BlownFilmMachineModel],
+    domain_context: Optional[SchedulingDomainContext] = None,
+) -> Optional[int]:
     if not machines:
         return None
-    return min(machine.calculate_duration(order) for machine in machines)
+    durations = []
+    for machine in machines:
+        rate, _source = resolve_duration_rate_kg_h(machine, order, domain_context)
+        if rate is None:
+            continue
+        duration = machine.calculate_duration(order, domain_context)
+        if duration > 0:
+            durations.append(duration)
+    if not durations:
+        return None
+    return min(durations)
 
 
 def _due_risk_item(
@@ -373,6 +400,8 @@ def screen_order(
     status: str = "PENDING",
     product_exists: bool = True,
     screening_policy: Optional[dict] = None,
+    domain_context: Optional[SchedulingDomainContext] = None,
+    material_shortage_order_ids: Optional[set[str]] = None,
 ) -> dict:
     machine_list = list(machines)
     policy = _normalize_screening_policy(screening_policy)
@@ -424,7 +453,38 @@ def screen_order(
             override_policy=policy,
         )
 
-    fit_results = [evaluate_machine_fit(order, machine) for machine in machine_list]
+    qual_codes = order_grade_qualification_issues(order, domain_context)
+    if qual_codes:
+        code = qual_codes[0]
+        return _item(
+            order,
+            screening_status="blocked",
+            code=code,
+            severity="critical",
+            root_cause=f"订单 {order.order_id} 配方原料资质不满足商业医疗订单要求。",
+            candidate_machine_count=candidate_machine_count,
+            eligible_machine_count=0,
+            evidence=_evidence(qualification_codes=qual_codes, product_type=order.product_type),
+            override_policy=policy,
+        )
+
+    if material_shortage_order_ids and order.order_id in material_shortage_order_ids:
+        return _item(
+            order,
+            screening_status="blocked",
+            code="material_shortage",
+            severity="critical",
+            root_cause=f"订单 {order.order_id} 所需原料库存不足，无法满足总量约束。",
+            candidate_machine_count=candidate_machine_count,
+            eligible_machine_count=0,
+            evidence=_evidence(product_type=order.product_type),
+            override_policy=policy,
+        )
+
+    fit_results = [
+        evaluate_machine_fit(order, machine, domain_context=domain_context)
+        for machine in machine_list
+    ]
     eligible_machines = [
         machine
         for machine, fit in zip(machine_list, fit_results)
@@ -480,7 +540,28 @@ def screen_order(
             override_policy=policy,
         )
 
-    best_duration_mins = _best_duration(order, eligible_machines)
+    if order.recipe_version_id and domain_context and not domain_context.legacy_hourly_rate_allowed:
+        rate_available = any(
+            resolve_duration_rate_kg_h(machine, order, domain_context)[0] is not None
+            for machine in eligible_machines
+        )
+        if not rate_available:
+            return _item(
+                order,
+                screening_status="blocked",
+                code="missing_machine_recipe_rate",
+                severity="critical",
+                root_cause=(
+                    f"订单 {order.order_id} 缺少机台×配方标准产能，"
+                    f"且策略禁止 legacy hourly 速率。"
+                ),
+                candidate_machine_count=candidate_machine_count,
+                eligible_machine_count=eligible_machine_count,
+                evidence=_evidence(recipe_version_id=order.recipe_version_id),
+                override_policy=policy,
+            )
+
+    best_duration_mins = _best_duration(order, eligible_machines, domain_context)
     if best_duration_mins is not None:
         earliest_start = max(order.order_date_mins or 0, order.material_available_mins or 0)
         slack = order.due_date_mins - (earliest_start + best_duration_mins)
@@ -648,6 +729,8 @@ def screen_orders(
     generated_at: Optional[str] = None,
     scope: str = "selected",
     screening_policy: Optional[dict] = None,
+    domain_context: Optional[SchedulingDomainContext] = None,
+    material_shortage_order_ids: Optional[set[str]] = None,
 ) -> dict:
     machine_list = list(machines)
     status_map = status_by_order_id or {}
@@ -659,6 +742,8 @@ def screen_orders(
             status=status_map.get(order.order_id, "PENDING"),
             product_exists=product_map.get(order.order_id, True),
             screening_policy=screening_policy,
+            domain_context=domain_context,
+            material_shortage_order_ids=material_shortage_order_ids,
         )
         for order in orders
     ]

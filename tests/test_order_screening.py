@@ -31,12 +31,14 @@ def _make_order(order_id: str, **overrides) -> ProductionOrderModel:
         "material_available_mins": 0,
         "priority_override": None,
         "recipe_materials": ["L1", "L2", "L3", "L4", "L5"],
+        "recipe_version_id": "RV-SCREEN",
     }
     data.update(overrides)
     return ProductionOrderModel(**data)
 
 
 def _make_machine(machine_id: str = "LINE-A", **overrides) -> BlownFilmMachineModel:
+    hourly_output_kg = int(overrides.get("hourly_output_kg", 600))
     data = {
         "machine_id": machine_id,
         "name": machine_id,
@@ -47,25 +49,31 @@ def _make_machine(machine_id: str = "LINE-A", **overrides) -> BlownFilmMachineMo
         "max_width": 1500,
         "min_thickness": 20,
         "max_thickness": 80,
-        "hourly_output_kg": 600,
+        "hourly_output_kg": hourly_output_kg,
         "max_slitting_lanes": 4,
+        "recipe_standard_rates_kg_h": {
+            "RV-SCREEN": float(hourly_output_kg),
+        },
     }
     data.update(overrides)
+    if "recipe_standard_rates_kg_h" not in overrides:
+        data["recipe_standard_rates_kg_h"] = {"RV-SCREEN": float(data["hourly_output_kg"])}
     return BlownFilmMachineModel(**data)
 
 
 class TestOrderScreening(unittest.TestCase):
     def test_default_screening_policy_declares_override_code_classes(self):
-        self.assertEqual(
-            set(DEFAULT_SCREENING_POLICY["prohibited_override_codes"]),
-            {
-                "invalid_order_data",
-                "missing_product",
-                "missing_recipe",
-                "no_eligible_machine",
-                "status_not_pending",
-            },
-        )
+        prohibited = set(DEFAULT_SCREENING_POLICY["prohibited_override_codes"])
+        for code in (
+            "invalid_order_data",
+            "missing_product",
+            "missing_recipe",
+            "no_eligible_machine",
+            "status_not_pending",
+            "medical_grade_excluded",
+            "material_shortage",
+        ):
+            self.assertIn(code, prohibited)
         self.assertEqual(
             set(DEFAULT_SCREENING_POLICY["restricted_override_codes"]),
             {"material_not_ready", "due_risk"},

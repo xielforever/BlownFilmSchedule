@@ -11,6 +11,7 @@ import logging
 from typing import Dict, List, Tuple, Optional, Any
 
 from src.config import DEFAULT_MATERIAL_SWITCH_TIME_MINS
+from src.solver_domain import EMPTY_LAYER_SLOT
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,8 @@ class SetupMatricesManager:
 
         # GMP 合规清场矩阵: (from_class, to_class) -> mins
         self.gmp_clearance_matrix: Dict[Tuple[str, str], int] = {}
+        # 卫生清场矩阵 (hygiene_change_class): (from_hygiene, to_hygiene) -> mins
+        self.hygiene_clearance_matrix: Dict[Tuple[str, str], int] = {}
 
         # 72h 强制停机清场耗时
         self.continuous_run_cleaning_time: int = 90
@@ -83,6 +86,7 @@ class SetupMatricesManager:
         mgr.core_size_switch_time = 0
         mgr.core_size_switch_scrap_kg = 0.0
         mgr.gmp_clearance_matrix = {}
+        mgr.hygiene_clearance_matrix = {}
         mgr.continuous_run_cleaning_time = 0
         mgr.missing_material_switch_fallback_mins = 0
         mgr.scrap_defaults_enabled = False
@@ -299,6 +303,8 @@ class SetupMatricesManager:
 
     def get_material_switch_time(self, from_grade: str, to_grade: str) -> int:
         """查询原料切换耗时（单层）"""
+        from_grade = from_grade if from_grade is not None else EMPTY_LAYER_SLOT
+        to_grade = to_grade if to_grade is not None else EMPTY_LAYER_SLOT
         key = (from_grade, to_grade)
         if key in self.material_switch_matrix:
             return self.material_switch_matrix[key]
@@ -427,4 +433,19 @@ class SetupMatricesManager:
             return self.gmp_clearance_matrix[from_any_key]
 
         # 同级别流转默认无额外清场
+        return 0
+
+    def get_hygiene_clearance_time(self, from_hygiene: str, to_hygiene: str) -> int:
+        """查询卫生类清场耗时（与排程 urgency/order_class 解耦）。"""
+        key = (from_hygiene, to_hygiene)
+        if key in self.hygiene_clearance_matrix:
+            return self.hygiene_clearance_matrix[key]
+        any_key = ("ANY", to_hygiene)
+        if any_key in self.hygiene_clearance_matrix:
+            return self.hygiene_clearance_matrix[any_key]
+        from_any_key = (from_hygiene, "ANY")
+        if from_any_key in self.hygiene_clearance_matrix:
+            return self.hygiene_clearance_matrix[from_any_key]
+        if from_hygiene == to_hygiene:
+            return 0
         return 0
