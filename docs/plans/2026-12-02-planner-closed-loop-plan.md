@@ -1,7 +1,7 @@
 # 计划员真实库闭环 — 三阶段目标计划
 
 **生成日期**: 2026-12-02  
-**状态**: active（Phase 1 已合并；Phase 2 实施中；Phase 3 为草案）  
+**状态**: active（Phase 1–2 已合并；Phase 3 实施中）  
 **基准分支**: `main`（Wave 4 滚动稳定性已合入）  
 **域审计**: [medical-blownfilm-domain-gap-audit.md](../medical-blownfilm-domain-gap-audit.md) §4 P1
 
@@ -65,7 +65,7 @@
 
 ## Phase 2 — P1 误排审计与修复（下一会话）
 
-**状态**: active
+**状态**: merged（PR #29）
 
 阅读 [medical-blownfilm-domain-gap-audit.md](../medical-blownfilm-domain-gap-audit.md) **§4** 后实施；**跳过 P1-02**（Wave 4 已完成）。
 
@@ -87,12 +87,12 @@
 
 ## Phase 3 — 可重复真实库回归（下一会话）
 
-**状态**: draft
+**状态**: active
 
-- [ ] `scripts/real_db_planner_regression.py`（或等价）：读 `APS_DB_HOST` / `APS_DB_NAME` / `APS_DB_USER` / `APS_DB_PASSWORD`，**禁止**硬编码生产主机
-- [ ] 三类检查：缺配方阻断、排除牌号阻断、滚动稳定性偏移指标非静默丢失
-- [ ] 文档写入 `docs/real_data_scheduling.md` 一节「计划员闭环回归」
-- [ ] CI：默认 skip；`APS_RUN_REAL_DB_REGRESSION=1` 时可选 job
+- [x] `scripts/real_db_planner_regression.py`（或等价）：读 `APS_DB_HOST` / `APS_DB_NAME` / `APS_DB_USER` / `APS_DB_PASSWORD`，**禁止**硬编码生产主机
+- [x] 三类检查：缺配方阻断、排除牌号阻断、滚动稳定性偏移指标非静默丢失
+- [x] 文档写入 `docs/real_data_scheduling.md` 一节「计划员闭环回归」
+- [x] CI：默认 skip；`APS_RUN_REAL_DB_REGRESSION=1` 时可选 job
 
 ### 验收
 
