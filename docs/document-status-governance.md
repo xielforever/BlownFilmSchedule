@@ -55,6 +55,8 @@ The register is intentionally separate from each plan. Individual plans can keep
 | docs/plans/2026-12-02-wave2-r203-r208-plan.md | active | branch `wave2/r203-r208-schema`; issues #4–#9 |
 | docs/plans/2026-12-02-wave2-r203-r208-implementation.md | verified | merged PR #21; wave2 pytest subset green |
 | docs/plans/2026-12-02-wave3-solver-correctness-implementation.md | active | branch `wave3/solver-correctness`; issues #10–#18 |
+| docs/plans/2026-12-02-wave4-rolling-optimization-plan.md | draft | plan only, not implemented |
+| docs/plans/2026-12-02-wave4-rolling-optimization-implementation.md | draft | plan only, not implemented |
 
 ## Execution Plans (`docs/plans/`)
 
