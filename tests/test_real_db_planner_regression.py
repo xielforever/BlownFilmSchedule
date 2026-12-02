@@ -141,6 +141,46 @@ def test_build_stability_scenario_from_machines():
     assert refs[0].machine_id == stab_machines[0].machine_id
 
 
+def _load_regression_script():
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    spec = spec_from_file_location(
+        "real_db_planner_regression",
+        ROOT / "scripts" / "real_db_planner_regression.py",
+    )
+    mod = module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _FakeDictCursor:
+    def __init__(self, rows: list[dict | None]):
+        self._rows = list(rows)
+        self._calls = 0
+
+    def execute(self, _sql, _params=None):
+        pass
+
+    def fetchone(self):
+        if self._calls >= len(self._rows):
+            return None
+        row = self._rows[self._calls]
+        self._calls += 1
+        return row
+
+
+def test_regression_sql_helpers_expect_dict_rows():
+    mod = _load_regression_script()
+    grade_cur = _FakeDictCursor(
+        [{"material_grade": "G-EX", "plant_qualification_status": "UNKNOWN"}]
+    )
+    assert mod._blocking_material_grade(grade_cur) == ("G-EX", "UNKNOWN")
+
+    product_cur = _FakeDictCursor([{"product_type": "Film-NoRecipe"}])
+    assert mod._product_without_recipe(product_cur, {}) == "Film-NoRecipe"
+
+
 def test_regression_script_exits_2_without_db_env():
     env = os.environ.copy()
     for key in (
