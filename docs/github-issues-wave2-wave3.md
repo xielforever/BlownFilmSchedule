@@ -1,19 +1,9 @@
 # GitHub Issues — Wave 2 / Wave 3（Industrial Benchmark v2）
 
 **生成日期**: 2026-12-02  
-**状态**: 待粘贴（工作区当前 **非 git 仓库**，`gh issue create` 不可用）  
+**状态**: 已在 GitHub 创建 — [Epic #2](https://github.com/xielforever/BlownFilmSchedule/issues/2)（子 Issue [#3](https://github.com/xielforever/BlownFilmSchedule/issues/3)–[#18](https://github.com/xielforever/BlownFilmSchedule/issues/18)、[#19](https://github.com/xielforever/BlownFilmSchedule/issues/19)）。**W2-R201 → #19**（`create_wave_issues.py` 解析 Wave 2 首段 `###` 时漏掉 W2-R201，由 `scripts/create_w2_r201.py` 补建）。  
 **建议标签**: `domain-p0`, `wave-2`, `wave-3`, `epic`  
 **建议 Milestone**: `Wave 2 — Domain Model / Schema`、`Wave 3 — Solver Correctness`
-
-创建远端 Issue 前建议：
-
-```powershell
-git init
-gh repo create BlownFilmSchedule --private --source=. --remote=origin
-gh label create domain-p0 --color E11D21 --description "P0 domain gap"
-gh label create wave-2 --color 0E8A16
-gh label create wave-3 --color 1D76DB
-```
 
 ---
 
