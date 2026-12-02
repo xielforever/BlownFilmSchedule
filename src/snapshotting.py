@@ -27,6 +27,11 @@ ORDER_SNAPSHOT_FIELDS = (
     "hygiene_change_class",
 )
 
+
+def production_order_snapshot_select_sql() -> str:
+    """Comma-separated production_orders columns required for order snapshots."""
+    return ", ".join(ORDER_SNAPSHOT_FIELDS)
+
 MACHINE_CAPABILITY_FIELDS = (
     "machine_id",
     "status",

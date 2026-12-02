@@ -1,10 +1,11 @@
 """Wave 3 deterministic domain scenarios (audit §10 subset)."""
 
+import api.routers.schedule as schedule_router
 from src.data_ingestion import BlownFilmDataIngestionPipeline
 from src.diagnostics import evaluate_machine_fit
-from src.models import BlownFilmMachineModel, ProductionOrderModel, RecipeLayer
+from src.models import BlownFilmMachineModel, ForbiddenWindow, ProductionOrderModel, RecipeLayer
 from src.order_screening import screen_order, screen_orders
-from src.scheduler import SetupCalculator
+from src.scheduler import AdvancedMedicalAPS, ScheduledTask, SetupCalculator
 from src.setup_matrices import SetupMatricesManager
 from src.solver_domain import (
     EMPTY_LAYER_SLOT,
@@ -247,3 +248,147 @@ def test_order_snapshot_includes_w3_solver_fields():
     )
     assert snap["fields"]["corona_req"] is True
     assert snap["fields"]["recipe_version_id"] == "RV-1"
+
+
+def test_preplan_screening_helper_passes_domain_and_shortage():
+    context = SchedulingDomainContext(
+        grade_qualification={"G1": "EXCLUDED_MEDICAL"},
+    )
+    order = _order()
+    machines = [_machine()]
+    manager = type(
+        "Mgr",
+        (),
+        {
+            "scheduling_domain": context,
+            "material_shortage_diagnostics": [],
+        },
+    )()
+    screening = schedule_router._screen_orders_for_preplan(
+        manager,
+        [order],
+        machines,
+        [order.order_id],
+        {},
+    )
+    item = screening["items"][0]
+    assert item["code"] == "medical_grade_excluded"
+
+
+def test_hygiene_clearance_ignores_urgent_vs_normal_order_class():
+    mgr = SetupMatricesManager.empty_rules()
+    mgr.hygiene_clearance_matrix[("NON_CONTACT", "MED_CONTACT")] = 40
+    mgr.gmp_clearance_matrix[("URGENT", "NORMAL")] = 99
+    mgr.gmp_clearance_matrix[("NORMAL", "URGENT")] = 99
+    calc = SetupCalculator(mgr)
+    machine = _machine()
+    prev = _order(order_id="P", order_class="URGENT", hygiene_change_class="NON_CONTACT")
+    nxt_same = _order(order_id="N1", order_class="NORMAL", hygiene_change_class="NON_CONTACT")
+    nxt_diff = _order(order_id="N2", order_class="URGENT", hygiene_change_class="MED_CONTACT")
+    assert calc.calculate_setup_time(prev, nxt_same, machine) == 0
+    assert calc.calculate_setup_time(prev, nxt_diff, machine) == 40
+
+
+def test_two_machines_pick_shorter_duration_from_recipe_rates():
+    order = _order(recipe_version_id="RV-A", total_quantity_kg=600)
+    slow = _machine(
+        machine_id="SLOW",
+        hourly_output_kg=50,
+        recipe_standard_rates_kg_h={"RV-A": 100.0},
+    )
+    fast = _machine(
+        machine_id="FAST",
+        hourly_output_kg=50,
+        recipe_standard_rates_kg_h={"RV-A": 300.0},
+    )
+    context = SchedulingDomainContext(legacy_hourly_rate_allowed=False)
+    assert slow.calculate_duration(order, context) == 360
+    assert fast.calculate_duration(order, context) == 120
+    assert fast.calculate_duration(order, context) < slow.calculate_duration(order, context)
+
+
+def test_order_snapshot_stale_when_corona_or_recipe_changes():
+    base_fields = {key: None for key in ORDER_SNAPSHOT_FIELDS}
+    base_fields.update(
+        {
+            "product_type": "Film-A",
+            "target_width": 500,
+            "status": "PENDING",
+        }
+    )
+    saved = {"order_id": "O1", "fields": dict(base_fields, corona_req=False, recipe_version_id="RV-1")}
+    saved["hash"] = schedule_router._order_snapshot_hash(saved)
+    current = {
+        **saved,
+        "fields": {**saved["fields"], "corona_req": True, "recipe_version_id": "RV-2"},
+    }
+    current["hash"] = schedule_router._order_snapshot_hash(current)
+    items = schedule_router._stale_order_snapshot_items({"O1": saved}, {"O1": current})
+    assert len(items) == 1
+    assert items[0]["code"] == "order_snapshot_stale"
+    assert "corona_req" in items[0]["changed_fields"]
+    assert "recipe_version_id" in items[0]["changed_fields"]
+
+
+def test_qc_hold_inventory_excluded_from_domain_loader_sql_contract():
+    from src.database import DatabaseManager
+    import inspect
+
+    source = inspect.getsource(DatabaseManager._load_scheduling_domain_context)
+    assert "status = 'RELEASED'" in source
+
+
+def test_maintenance_window_blocks_solver_overlap():
+    mgr = SetupMatricesManager.empty_rules()
+    aps = AdvancedMedicalAPS(mgr)
+    order = _order(
+        due_date_mins=10_000,
+        total_quantity_kg=60,
+        recipe_version_id="RV-A",
+    )
+    machine = _machine(
+        hourly_output_kg=60,
+        recipe_standard_rates_kg_h={"RV-A": 60.0},
+        forbidden_calendar=[
+            ForbiddenWindow(start_mins=0, end_mins=120, reason="maintenance"),
+        ],
+    )
+    result = aps.run([order], [machine])
+    assert result.status in {"OPTIMAL", "FEASIBLE"}
+    task = result.tasks[0]
+    assert task.start_mins >= 120 or task.end_mins <= 0
+
+
+def test_locked_running_task_blocks_other_orders_on_machine():
+    mgr = SetupMatricesManager.empty_rules()
+    aps = AdvancedMedicalAPS(mgr)
+    machine = _machine(
+        hourly_output_kg=60,
+        recipe_standard_rates_kg_h={"RV-A": 60.0},
+    )
+    locked_order = _order(
+        order_id="LOCKED",
+        due_date_mins=5000,
+        total_quantity_kg=60,
+        recipe_version_id="RV-A",
+    )
+    locked_task = ScheduledTask(
+        locked_order,
+        machine,
+        start_mins=100,
+        end_mins=200,
+        setup_time=0,
+        scrap_kg=0,
+        sequence_index=0,
+    )
+    candidate = _order(
+        order_id="NEW",
+        due_date_mins=8000,
+        total_quantity_kg=60,
+        recipe_version_id="RV-A",
+    )
+    result = aps.run([candidate], [machine], locked_tasks=[locked_task])
+    assert result.status in {"OPTIMAL", "FEASIBLE"}
+    for task in result.tasks:
+        overlaps = task.start_mins < locked_task.end_mins and task.end_mins > locked_task.start_mins
+        assert not overlaps

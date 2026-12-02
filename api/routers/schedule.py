@@ -43,6 +43,7 @@ from src.snapshotting import (
     build_maintenance_calendar_snapshot,
     build_process_snapshot,
     build_rule_matrix_snapshot,
+    production_order_snapshot_select_sql,
     stable_hash,
 )
 
@@ -966,6 +967,31 @@ def _order_screening_policy(settings: dict) -> dict[str, Any]:
             "screening_required_positive_order_fields",
         ),
     }
+
+
+def _material_shortage_order_ids(manager) -> set[str] | None:
+    diagnostics = getattr(manager, "material_shortage_diagnostics", None) or []
+    ids = {row.order_id for row in diagnostics if getattr(row, "order_id", None)}
+    return ids or None
+
+
+def _screen_orders_for_preplan(
+    manager,
+    orders,
+    machines,
+    order_ids: list[str],
+    settings: dict,
+) -> dict:
+    """Run order screening with DB scheduling domain gates (preplan/publish path)."""
+    return screen_orders(
+        orders,
+        machines,
+        status_by_order_id={order_id: "PENDING" for order_id in order_ids},
+        scope="preplan",
+        screening_policy=_order_screening_policy(settings),
+        domain_context=getattr(manager, "scheduling_domain", None),
+        material_shortage_order_ids=_material_shortage_order_ids(manager),
+    )
 
 
 def _datetime_to_baseline_mins(value: datetime | None) -> int:
@@ -2537,10 +2563,9 @@ def _current_order_snapshot_map(cur, order_ids: list[str]) -> dict[str, dict[str
     order_ids = [order_id for order_id in dict.fromkeys(order_ids or []) if order_id]
     if not order_ids:
         return {}
-    cur.execute("""
-        SELECT order_id, product_type, target_width, target_thickness,
-            total_quantity_kg, cleanroom_req, order_class, due_date,
-            material_available_time, status, priority_override, updated_at
+    snapshot_cols = production_order_snapshot_select_sql()
+    cur.execute(f"""
+        SELECT order_id, updated_at, {snapshot_cols}
         FROM production_orders
         WHERE order_id = ANY(%s)
     """, (order_ids,))
@@ -4448,12 +4473,8 @@ def create_preplan(
         not_loaded = [order_id for order_id in order_ids if order_id not in loaded_ids]
         if not_loaded:
             raise HTTPException(status_code=400, detail=f"订单未进入排程输入: {', '.join(not_loaded[:5])}")
-        screening = screen_orders(
-            orders,
-            machines,
-            status_by_order_id={order_id: "PENDING" for order_id in order_ids},
-            scope="preplan",
-            screening_policy=_order_screening_policy(settings),
+        screening = _screen_orders_for_preplan(
+            manager, orders, machines, order_ids, settings
         )
         override_audits = _load_latest_formal_screening_overrides(cur, order_ids)
         _raise_for_blocked_preplan_orders(screening, override_audits)

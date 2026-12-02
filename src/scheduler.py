@@ -90,6 +90,22 @@ class SetupCalculator:
         self.mgr = setup_mgr
         self.scrap_weights = scrap_weights
 
+    def _gmp_setup_minutes(
+        self,
+        prev_order: Optional[ProductionOrderModel],
+        next_order: ProductionOrderModel,
+        *,
+        class_from: str,
+        class_to: str,
+    ) -> int:
+        hygiene_from = None if prev_order is None else prev_order.hygiene_change_class
+        hygiene_to = next_order.hygiene_change_class
+        if self.mgr.hygiene_clearance_matrix and (hygiene_from or hygiene_to):
+            from_key = hygiene_from or "INIT"
+            to_key = hygiene_to or from_key
+            return self.mgr.get_hygiene_clearance_time(from_key, to_key)
+        return self.mgr.get_gmp_clearance_time(class_from, class_to)
+
     def calculate_setup_time(
         self,
         prev_order: Optional[ProductionOrderModel],
@@ -153,8 +169,10 @@ class SetupCalculator:
         # 5. 卷芯管径切换
         setup += self.mgr.get_core_size_change_time(r_from, r_to)
 
-        # 6. GMP 合规清场
-        setup += self.mgr.get_gmp_clearance_time(class_from, class_to)
+        # 6. GMP 合规清场（优先 hygiene_change_class 矩阵）
+        setup += self._gmp_setup_minutes(
+            prev_order, next_order, class_from=class_from, class_to=class_to
+        )
 
         return setup
 
@@ -247,11 +265,16 @@ class SetupCalculator:
             from_core=r_from,
             to_core=r_to,
         )
+        gmp_mins = self._gmp_setup_minutes(
+            prev_order, next_order, class_from=class_from, class_to=class_to
+        )
         add_component(
             "gmp",
-            self.mgr.get_gmp_clearance_time(class_from, class_to),
+            gmp_mins,
             from_order_class=class_from,
             to_order_class=class_to,
+            from_hygiene_class=None if prev_order is None else prev_order.hygiene_change_class,
+            to_hygiene_class=next_order.hygiene_change_class,
         )
 
         total = sum(component["minutes"] for component in components)

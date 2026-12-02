@@ -48,6 +48,8 @@ class SetupMatricesManager:
 
         # GMP 合规清场矩阵: (from_class, to_class) -> mins
         self.gmp_clearance_matrix: Dict[Tuple[str, str], int] = {}
+        # 卫生清场矩阵 (hygiene_change_class): (from_hygiene, to_hygiene) -> mins
+        self.hygiene_clearance_matrix: Dict[Tuple[str, str], int] = {}
 
         # 72h 强制停机清场耗时
         self.continuous_run_cleaning_time: int = 90
@@ -84,6 +86,7 @@ class SetupMatricesManager:
         mgr.core_size_switch_time = 0
         mgr.core_size_switch_scrap_kg = 0.0
         mgr.gmp_clearance_matrix = {}
+        mgr.hygiene_clearance_matrix = {}
         mgr.continuous_run_cleaning_time = 0
         mgr.missing_material_switch_fallback_mins = 0
         mgr.scrap_defaults_enabled = False
@@ -430,4 +433,19 @@ class SetupMatricesManager:
             return self.gmp_clearance_matrix[from_any_key]
 
         # 同级别流转默认无额外清场
+        return 0
+
+    def get_hygiene_clearance_time(self, from_hygiene: str, to_hygiene: str) -> int:
+        """查询卫生类清场耗时（与排程 urgency/order_class 解耦）。"""
+        key = (from_hygiene, to_hygiene)
+        if key in self.hygiene_clearance_matrix:
+            return self.hygiene_clearance_matrix[key]
+        any_key = ("ANY", to_hygiene)
+        if any_key in self.hygiene_clearance_matrix:
+            return self.hygiene_clearance_matrix[any_key]
+        from_any_key = (from_hygiene, "ANY")
+        if from_any_key in self.hygiene_clearance_matrix:
+            return self.hygiene_clearance_matrix[from_any_key]
+        if from_hygiene == to_hygiene:
+            return 0
         return 0

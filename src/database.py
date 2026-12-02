@@ -978,6 +978,17 @@ class DatabaseManager:
             else:
                 setup_mgr.gmp_clearance_matrix[(from_class, to_class)] = mins
 
+        if _table_exists(cur, "cleaning_clearance_matrix"):
+            cur.execute("""
+                SELECT from_hygiene_class, to_hygiene_class, clearance_time_mins
+                FROM cleaning_clearance_matrix
+                WHERE COALESCE(is_enabled, TRUE)=TRUE
+            """)
+            for r in cur.fetchall():
+                setup_mgr.hygiene_clearance_matrix[
+                    (r["from_hygiene_class"], r["to_hygiene_class"])
+                ] = int(r["clearance_time_mins"])
+
         cur.execute("""
             SELECT attribute, condition_desc, threshold_lower, threshold_upper,
                 change_time_mins, scrap_weight_kg
@@ -1629,10 +1640,11 @@ class DatabaseManager:
             normalized_order_ids = [order_id for order_id in dict.fromkeys(selected_order_ids or []) if order_id]
             if normalized_order_ids:
                 with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as order_cur:
-                    order_cur.execute("""
-                        SELECT order_id, product_type, target_width, target_thickness,
-                            total_quantity_kg, cleanroom_req, order_class, due_date,
-                            material_available_time, status, priority_override, updated_at
+                    from src.snapshotting import production_order_snapshot_select_sql
+
+                    cols = production_order_snapshot_select_sql()
+                    order_cur.execute(f"""
+                        SELECT order_id, updated_at, {cols}
                         FROM production_orders
                         WHERE order_id = ANY(%s)
                     """, (normalized_order_ids,))
