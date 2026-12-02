@@ -138,6 +138,11 @@ class BlownFilmMachineModel:
     # 合规约束
     forbidden_calendar: List[ForbiddenWindow] = field(default_factory=list)
 
+    # Wave 2 主数据（W3 才驱动 duration/eligibility；默认空/false）
+    process_route: Optional[str] = None
+    corona_capable: bool = False
+    recipe_standard_rates_kg_h: Dict[str, float] = field(default_factory=dict)
+
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "BlownFilmMachineModel":
         """从清洗后的字典构造机台模型"""
