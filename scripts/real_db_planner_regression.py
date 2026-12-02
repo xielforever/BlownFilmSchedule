@@ -199,6 +199,8 @@ def run_checks() -> int:
             machine_list,
             product_type=recipe_pt or "Film-A",
             recipe_materials=recipe_mats or None,
+            domain_context=domain,
+            setup_mgr=setup_mgr,
         )
         if scenario is None:
             results.append(

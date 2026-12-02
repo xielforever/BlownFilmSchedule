@@ -206,48 +206,103 @@ def check_rolling_stability_reference_machine(
     )
 
 
-def build_stability_scenario_from_machines(
-    machines: List[BlownFilmMachineModel],
-    *,
-    product_type: str = "Film-A",
-    recipe_materials: Optional[List[str]] = None,
-    recipe_version_id: str = "RV-REGRESSION",
-) -> Tuple[List[ProductionOrderModel], List[BlownFilmMachineModel], List[ReferenceAssignment]] | None:
-    """Derive a two-machine stability scenario using in-memory rate tweaks only."""
-    materials = list(recipe_materials or ["G1", "G2", "G3"])
-    candidates = [m for m in machines if getattr(m, "capability_data_loaded", True)]
-    if len(candidates) < 2:
-        return None
+_SYNTHETIC_REGRESSION_MATERIALS = ["G1", "G2", "G3"]
+_PROBE_WIDTHS = (400, 500, 600, 800, 1000)
+_PROBE_THICKNESSES = (30, 40, 50, 60)
+_PROBE_LAYER_COUNTS = (1, 2, 3)
+_PROBE_CLEANROOMS = ("Class_100K", "Class_10K")
+_STABILITY_RATE_MULTIPLIERS = (2.0, 3.0, 5.0, 10.0)
 
-    probe = ProductionOrderModel(
-        order_id="REGRESSION-PROBE",
-        product_type=product_type,
-        target_width=500,
-        target_thickness=40,
-        total_quantity_kg=120,
-        cleanroom_req="Class_10K",
-        customer_class="STANDARD",
-        order_class="NORMAL",
-        corona_req=False,
-        core_size_inch=3,
-        due_date_mins=20_000,
-        recipe_materials=materials,
-        recipe_version_id=recipe_version_id,
-    )
-    fit_context = SchedulingDomainContext(
-        grade_qualification={g: "APPROVED" for g in materials},
-    )
-    eligible = [
+
+def _regression_grade_context(
+    materials: List[str],
+    domain_context: Optional[SchedulingDomainContext],
+) -> SchedulingDomainContext:
+    grade_map = {g: "APPROVED" for g in materials}
+    if domain_context:
+        grade_map = {**dict(domain_context.grade_qualification), **grade_map}
+    if domain_context:
+        return replace(
+            domain_context,
+            grade_qualification=grade_map,
+        )
+    return SchedulingDomainContext(grade_qualification=grade_map)
+
+
+def _material_candidates(recipe_materials: Optional[List[str]]) -> List[List[str]]:
+    if not recipe_materials:
+        return [_SYNTHETIC_REGRESSION_MATERIALS.copy()]
+    raw = list(recipe_materials)
+    out: List[List[str]] = []
+    for n in _PROBE_LAYER_COUNTS:
+        if n <= len(raw):
+            out.append(raw[:n])
+    if not out:
+        out.append(raw[:1])
+    if _SYNTHETIC_REGRESSION_MATERIALS not in out:
+        out.append(_SYNTHETIC_REGRESSION_MATERIALS.copy())
+    return out
+
+
+def _eligible_for_probe(
+    candidates: List[BlownFilmMachineModel],
+    probe: ProductionOrderModel,
+    fit_context: SchedulingDomainContext,
+) -> List[BlownFilmMachineModel]:
+    return [
         m
         for m in candidates
         if evaluate_machine_fit(probe, m, domain_context=fit_context).eligible
     ]
-    if len(eligible) < 2:
-        return None
 
-    m1 = eligible[0]
-    m2_base = eligible[1]
-    rate = max(float(m1.hourly_output_kg or 120) * 2, 240.0)
+
+def _search_regression_probe(
+    candidates: List[BlownFilmMachineModel],
+    *,
+    product_type: str,
+    recipe_version_id: str,
+    recipe_materials: Optional[List[str]],
+    domain_context: Optional[SchedulingDomainContext],
+) -> Tuple[ProductionOrderModel, List[BlownFilmMachineModel], SchedulingDomainContext] | None:
+    best: Tuple[ProductionOrderModel, List[BlownFilmMachineModel], SchedulingDomainContext] | None = None
+    best_count = 0
+
+    for mats in _material_candidates(recipe_materials):
+        fit_context = _regression_grade_context(mats, domain_context)
+        for cleanroom in _PROBE_CLEANROOMS:
+            for width in _PROBE_WIDTHS:
+                for thickness in _PROBE_THICKNESSES:
+                    probe = ProductionOrderModel(
+                        order_id="REGRESSION-PROBE",
+                        product_type=product_type,
+                        target_width=width,
+                        target_thickness=thickness,
+                        total_quantity_kg=120,
+                        cleanroom_req=cleanroom,
+                        customer_class="STANDARD",
+                        order_class="NORMAL",
+                        corona_req=False,
+                        core_size_inch=3,
+                        due_date_mins=20_000,
+                        recipe_materials=list(mats),
+                        recipe_version_id=recipe_version_id,
+                    )
+                    eligible = _eligible_for_probe(candidates, probe, fit_context)
+                    if len(eligible) >= 2 and len(eligible) > best_count:
+                        best = (probe, eligible, fit_context)
+                        best_count = len(eligible)
+
+    return best
+
+
+def _build_pair_scenario(
+    probe: ProductionOrderModel,
+    m1: BlownFilmMachineModel,
+    m2_base: BlownFilmMachineModel,
+    recipe_version_id: str,
+    rate_multiplier: float,
+) -> Tuple[List[ProductionOrderModel], List[BlownFilmMachineModel], List[ReferenceAssignment]]:
+    rate = max(float(m1.hourly_output_kg or 120) * rate_multiplier, 240.0)
     rates = dict(m2_base.recipe_standard_rates_kg_h or {})
     rates[recipe_version_id] = rate
     m2 = replace(
@@ -255,33 +310,77 @@ def build_stability_scenario_from_machines(
         hourly_output_kg=int(rate),
         recipe_standard_rates_kg_h=rates,
     )
-    m1 = replace(
+    m1_adj = replace(
         m1,
         recipe_standard_rates_kg_h={
             **(m1.recipe_standard_rates_kg_h or {}),
             recipe_version_id: float(m1.hourly_output_kg or 120),
         },
     )
-
-    order_a = replace(
-        probe,
-        order_id="REGRESSION-STAB-A",
-        due_date_mins=8_000,
-    )
-    order_b = replace(
-        probe,
-        order_id="REGRESSION-STAB-B",
-        due_date_mins=12_000,
-    )
+    order_a = replace(probe, order_id="REGRESSION-STAB-A", due_date_mins=8_000)
+    order_b = replace(probe, order_id="REGRESSION-STAB-B", due_date_mins=12_000)
     refs = [
         ReferenceAssignment(
             order_id=order_a.order_id,
-            machine_id=m1.machine_id,
+            machine_id=m1_adj.machine_id,
             start_mins=500,
             sequence_index=1,
         )
     ]
-    return [order_a, order_b], [m1, m2], refs
+    return [order_a, order_b], [m1_adj, m2], refs
+
+
+def build_stability_scenario_from_machines(
+    machines: List[BlownFilmMachineModel],
+    *,
+    product_type: str = "Film-A",
+    recipe_materials: Optional[List[str]] = None,
+    recipe_version_id: str = "RV-REGRESSION",
+    domain_context: Optional[SchedulingDomainContext] = None,
+    setup_mgr: Optional[SetupMatricesManager] = None,
+    solver_time_limit_seconds: float = 20.0,
+) -> Tuple[List[ProductionOrderModel], List[BlownFilmMachineModel], List[ReferenceAssignment]] | None:
+    """Derive a two-machine stability scenario using in-memory rate tweaks only."""
+    candidates = [m for m in machines if getattr(m, "capability_data_loaded", True)]
+    if len(candidates) < 2:
+        return None
+
+    search = _search_regression_probe(
+        candidates,
+        product_type=product_type,
+        recipe_version_id=recipe_version_id,
+        recipe_materials=recipe_materials,
+        domain_context=domain_context,
+    )
+    if search is None:
+        return None
+    probe, eligible, _fit_context = search
+
+    pair_attempts: List[Tuple[BlownFilmMachineModel, BlownFilmMachineModel, float]] = []
+    for i, m1 in enumerate(eligible):
+        for m2 in eligible[i + 1 :]:
+            for mult in _STABILITY_RATE_MULTIPLIERS:
+                pair_attempts.append((m1, m2, mult))
+
+    for m1, m2_base, mult in pair_attempts:
+        scenario = _build_pair_scenario(probe, m1, m2_base, recipe_version_id, mult)
+        if setup_mgr is None:
+            return scenario
+        orders, stab_machines, refs = scenario
+        passed, _detail = check_rolling_stability_reference_machine(
+            orders,
+            stab_machines,
+            refs,
+            setup_mgr=setup_mgr,
+            solver_time_limit_seconds=solver_time_limit_seconds,
+        )
+        if passed:
+            return scenario
+
+    if setup_mgr is None and pair_attempts:
+        m1, m2_base, mult = pair_attempts[0]
+        return _build_pair_scenario(probe, m1, m2_base, recipe_version_id, mult)
+    return None
 
 
 def format_check_line(name: str, passed: bool, detail: str) -> str:

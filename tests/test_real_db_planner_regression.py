@@ -141,6 +141,56 @@ def test_build_stability_scenario_from_machines():
     assert refs[0].machine_id == stab_machines[0].machine_id
 
 
+def test_build_stability_scenario_truncates_layers_for_realistic_machines():
+    machines = [
+        _machine(machine_id="M1", cleanroom_level="Class_100K", layer_structure=3),
+        _machine(machine_id="M2", cleanroom_level="Class_100K", layer_structure=3, hourly_output_kg=200),
+    ]
+    scenario = build_stability_scenario_from_machines(
+        machines,
+        recipe_materials=["G1", "G2", "G3", "G4", "G5", "G6"],
+        recipe_version_id="RV-A",
+    )
+    assert scenario is not None
+    orders, _stab_machines, _refs = scenario
+    assert len(orders[0].recipe_materials) <= 3
+    assert orders[0].cleanroom_req == "Class_100K"
+
+
+def test_build_stability_scenario_picks_solver_valid_pair():
+    m_ref = _machine(
+        machine_id="M-REF",
+        hourly_output_kg=100,
+        recipe_standard_rates_kg_h={"RV-A": 100.0},
+    )
+    m_fast = _machine(
+        machine_id="M-FAST",
+        hourly_output_kg=150,
+        recipe_standard_rates_kg_h={"RV-A": 150.0},
+    )
+    m_slow = _machine(
+        machine_id="M-SLOW",
+        hourly_output_kg=80,
+        recipe_standard_rates_kg_h={"RV-A": 80.0},
+    )
+    scenario = build_stability_scenario_from_machines(
+        [m_ref, m_slow, m_fast],
+        recipe_version_id="RV-A",
+        setup_mgr=SetupMatricesManager.empty_rules(),
+        solver_time_limit_seconds=30.0,
+    )
+    assert scenario is not None
+    orders, stab_machines, refs = scenario
+    assert refs[0].machine_id == stab_machines[0].machine_id
+    passed, detail = check_rolling_stability_reference_machine(
+        orders,
+        stab_machines,
+        refs,
+        setup_mgr=SetupMatricesManager.empty_rules(),
+    )
+    assert passed, detail
+
+
 def _load_regression_script():
     from importlib.util import module_from_spec, spec_from_file_location
 
