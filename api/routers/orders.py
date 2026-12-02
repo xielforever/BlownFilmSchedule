@@ -638,6 +638,7 @@ def _screening_order_from_row(row) -> ProductionOrderModel:
             else None
         ),
         recipe_materials=recipe_materials,
+        recipe_version_id=row.get("recipe_version_id"),
     )
 
 
