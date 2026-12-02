@@ -103,7 +103,7 @@ Wave 4 **扩展** 为可选 Phase 3（或 Phase 2 内显式分隔的次级项）
 - [x] 启用稳定性且提供参考 run 时，`ScheduleResult` 含可复现的 `stability_metrics` 及分项。
 - [x] §10 场景 13 单测绿色；高惩罚下不改已发布未来任务的机台分配（确定性种子）。
 - [x] Phase 1/2 现有 pytest（`test_wave3_solver_correctness`、`test_policy_settings`）无意外回归。
-- [ ] Should：全灵敏度表（§10-7 速率噪声、§10-1 缺配方 × 稳定性）— 部分在 `test_wave4_rolling_stability.py`，独立 `test_wave4_sensitivity.py` 未建。
+- [x] Should：全灵敏度表（§10-7 速率噪声、§10-1 缺配方 × 稳定性）— `tests/test_wave4_sensitivity.py` + `test_wave4_rolling_stability.py::test_sensitivity_machine_penalty_monotonic`。
 - [x] `python scripts/validate_doc_status.py` 无 ERROR。
 
 ## 测试命令

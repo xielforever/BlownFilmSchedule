@@ -699,6 +699,15 @@ class AdvancedMedicalAPS:
         schedulable_orders: List[ProductionOrderModel] = []
         blocked_log_lines: List[str] = []
         for order_item in original_orders:
+            if not order_item.recipe_materials:
+                error = (
+                    f"订单 {order_item.order_id} 缺少配方层序列: product={order_item.product_type}"
+                )
+                blocked_log_lines.append(error)
+                logger.debug(error)
+                result.blocked_order_count += 1
+                continue
+
             fits = [
                 evaluate_machine_fit(order_item, m, domain_context=domain_context)
                 for m in machines
