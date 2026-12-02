@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { dashboardDeferredReasonCards, dashboardOrderBucketCards } from './dashboardViewModel.js';
+import {
+  dashboardDeferredReasonCards,
+  dashboardOrderBucketCards,
+  plannerGateBlockerRows,
+  plannerLearnedRatesNote,
+  plannerStabilityDeviationRows,
+} from './dashboardViewModel.js';
 
 test('dashboardOrderBucketCards exposes deferred and unplaced solver buckets', () => {
   const cards = dashboardOrderBucketCards({
@@ -50,4 +56,31 @@ test('dashboardDeferredReasonCards exposes deferred reason counts', () => {
     ],
   );
   assert.deepEqual(dashboardDeferredReasonCards({}), []);
+});
+
+test('plannerGateBlockerRows maps domain gate codes', () => {
+  const rows = plannerGateBlockerRows({
+    gate_blockers: [{ order_id: 'ORD-1', code: 'missing_recipe', root_cause: '无配方', source: 'preplan_screening' }],
+  });
+  assert.equal(rows[0].codeLabel, '配方未配置');
+  assert.equal(rows[0].orderId, 'ORD-1');
+});
+
+test('plannerStabilityDeviationRows maps reference deviation', () => {
+  const rows = plannerStabilityDeviationRows({
+    stability_deviations: [{
+      order_id: 'ORD-2',
+      from_machine_id: 'M1',
+      to_machine_id: 'M2',
+      start_shift_mins: 15,
+      stability_cost_contribution: 1015,
+    }],
+  });
+  assert.equal(rows[0].fromMachineId, 'M1');
+  assert.equal(rows[0].cost, 1015);
+});
+
+test('plannerLearnedRatesNote defaults adoption off', () => {
+  const note = plannerLearnedRatesNote({ learned_rates: { adopt_enabled: false } });
+  assert.equal(note.adoptEnabled, false);
 });

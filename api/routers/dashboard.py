@@ -4,6 +4,12 @@ import json
 from fastapi import APIRouter, Depends
 from api.deps import get_db
 from api.auth import get_current_user
+from api.routers.schedule import (
+    _get_schedule_settings,
+    _load_persisted_diagnostics,
+    _rolling_stability_policy,
+)
+from src.planner_read_model import build_planner_insights, stability_metrics_from_solver_metrics
 
 router = APIRouter(prefix="/api/dashboard", tags=["Dashboard"])
 
@@ -73,6 +79,17 @@ def get_summary(db=Depends(get_db), _=Depends(get_current_user)):
 
     counts = _schedule_summary_counts(run)
     on_time = round((run["total_orders"] - run["total_late_orders"]) / run["total_orders"] * 100, 1) if run["total_orders"] else 0
+    params = _normalize_solver_params(run.get("solver_params"))
+    diagnostics = _load_persisted_diagnostics(cur, run["run_id"])
+    settings = _get_schedule_settings(db)
+    rolling_policy = _rolling_stability_policy(settings)
+    planner_insights = build_planner_insights(
+        diagnostics=diagnostics,
+        preplan_screening=params.get("preplan_screening"),
+        solver_metrics=params.get("solver_metrics"),
+        rolling_stability_policy=rolling_policy,
+    )
+    stability_metrics = stability_metrics_from_solver_metrics(params.get("solver_metrics"))
     return {
         "total_orders": run["total_orders"],
         **counts,
@@ -87,6 +104,8 @@ def get_summary(db=Depends(get_db), _=Depends(get_current_user)):
         "run_time": run["run_time"].isoformat() if run["run_time"] else None,
         "triggered_by": run["triggered_by"],
         "late_orders": [dict(r) for r in late],
+        "stability_metrics": stability_metrics,
+        "planner_insights": planner_insights,
     }
 
 

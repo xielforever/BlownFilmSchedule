@@ -57,6 +57,7 @@ The register is intentionally separate from each plan. Individual plans can keep
 | docs/plans/2026-12-02-wave3-solver-correctness-implementation.md | active | branch `wave3/solver-correctness`; issues #10–#18 |
 | docs/plans/2026-12-02-wave4-rolling-optimization-plan.md | active | Wave 4 PR; `pytest tests/test_wave4_rolling_stability.py` |
 | docs/plans/2026-12-02-wave4-rolling-optimization-implementation.md | active | Wave 4 PR; phase-3 lex + policy snapshot |
+| docs/plans/2026-12-02-planner-closed-loop-plan.md | active | Phase 1 branch `feat/planner-closed-loop-phase1`; pytest `tests/test_planner_read_model.py` |
 
 ## Execution Plans (`docs/plans/`)
 

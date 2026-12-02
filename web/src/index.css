@@ -1316,6 +1316,33 @@ h1, h2, h3, h4, h5, h6, .kpi-value, .machine-name {
   border-radius: 8px;
   font-size: 12px;
 }
+.planner-insights-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.planner-insights-table th,
+.planner-insights-table td {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.planner-insights-table th {
+  color: #94a3b8;
+  font-weight: 600;
+  background: rgba(15, 23, 42, 0.55);
+}
+.planner-closed-loop-panel .planner-table-wrap {
+  margin-top: 16px;
+}
+.planner-closed-loop-panel h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: #e2e8f0;
+  font-weight: 600;
+}
 .diagnostic-list {
   display: grid;
   gap: 10px;
