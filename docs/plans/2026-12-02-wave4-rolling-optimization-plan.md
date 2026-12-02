@@ -1,6 +1,6 @@
 # Wave 4 实施计划 — 滚动优化（稳定性 / 学习统计 / 灵敏度）
 
-**状态**: draft  
+**状态**: active  
 **基准分支**: `wave3/solver-correctness`（Wave 2 #20、Wave 2 二期 #21、Wave 3 正确性 #22 已合并或同线；P0 项在本线关闭）  
 **设计参考**: [medical-blownfilm-domain-gap-audit.md](../medical-blownfilm-domain-gap-audit.md) §6（Level 3）、§9.4、§10 场景 13、P1-02  
 **执行拆解**: [2026-12-02-wave4-rolling-optimization-implementation.md](./2026-12-02-wave4-rolling-optimization-implementation.md)
@@ -61,7 +61,8 @@ Wave 4 **扩展** 为可选 Phase 3（或 Phase 2 内显式分隔的次级项）
   - 重排时若将 A 挪至 M2 且无交期收益，**高稳定性权重** → 解保持与参考一致（或 `stability_cost=0`）；
   - **低权重 / disabled** → 允许改机且 `stability_cost` 可度量 > 0。
 - **policy_snapshot 登记**：`_policy_snapshot()` 含稳定性块；运行参数持久化，`policy_snapshot_stale` 对稳定性键敏感（与现 `solver_quality` 模式一致）。
-- **文档治理**：本计划与 implementation 在 `document-status-governance.md` 登记为 `draft`。
+- **稳定性成本模型（本 PR）**：分项累加 `machine_change_penalty`（每次机台偏离）+ `start_shift_penalty_per_min × |开工偏移分钟|`；`machine_change_penalty=0` 且 `start_shift_penalty_per_min=0` 时跳过 Phase 3，仅度量偏差。
+- **文档治理**：本计划与 implementation 在 `document-status-governance.md` 登记为 `active`。
 
 ### Should
 
@@ -73,7 +74,7 @@ Wave 4 **扩展** 为可选 Phase 3（或 Phase 2 内显式分隔的次级项）
 | 场景基线 | 扰动 | 通过阈值 |
 | --- | --- | --- |
 | §10-7 双机不同 recipe rate | `standard_rate_kg_h` ±10% 噪声（固定种子） | 仍选择高产能机台分配（机台 ID 不变） |
-| §10-13 稳定性 | `machine_change_penalty` ∈ {0, 10⁴, 10⁶} | penalty=0 允许改机；penalty=10⁶ 保持参考机台 |
+| §10-13 稳定性 | `machine_change_penalty` ∈ {0, 10⁴, 10⁶} | penalty=0 → `machine_change_count=1`；penalty=10⁶ → 保持参考机台（`tests/test_wave4_rolling_stability.py::test_sensitivity_machine_penalty_monotonic`） |
 | §10-1 缺配方 | 稳定性 enabled | 仍 blocked，不因稳定性开而可行 |
 | 全 Wave 3 回归子集 | 稳定性 disabled（默认） | 与 Wave 3 基线断言一致（零稳定性项） |
 
@@ -98,12 +99,12 @@ Wave 4 **扩展** 为可选 Phase 3（或 Phase 2 内显式分隔的次级项）
 
 ## 验收标准
 
-- [ ] 默认配置（`rolling_stability.enabled=false`）下，Wave 3 求解回归子集行为与数值指标与当前主干一致（稳定性 cost 为 0 / 未计算）。
-- [ ] 启用稳定性且提供参考 run 时，`SchedulingResult`（或等价）含可复现的 `stability_cost` 及分项。
-- [ ] §10 场景 13 单测绿色；高惩罚下不改已发布未来任务的机台分配（确定性种子）。
-- [ ] Phase 1/2 现有 pytest（`test_scheduler*`、`test_policy_settings` 中 solver 相关）无意外回归。
-- [ ] Should：`test_wave4_sensitivity.py` 表中各行满足阈值（可在首 PR 标为 xfail，须在 Wave 4 关闭前转绿）。
-- [ ] `python scripts/validate_doc_status.py` 无 ERROR。
+- [x] 默认配置（`rolling_stability.enabled=false`）下，Wave 3 求解回归子集行为与数值指标与当前主干一致（稳定性 cost 为 0 / 未计算）。
+- [x] 启用稳定性且提供参考 run 时，`ScheduleResult` 含可复现的 `stability_metrics` 及分项。
+- [x] §10 场景 13 单测绿色；高惩罚下不改已发布未来任务的机台分配（确定性种子）。
+- [x] Phase 1/2 现有 pytest（`test_wave3_solver_correctness`、`test_policy_settings`）无意外回归。
+- [ ] Should：全灵敏度表（§10-7 速率噪声、§10-1 缺配方 × 稳定性）— 部分在 `test_wave4_rolling_stability.py`，独立 `test_wave4_sensitivity.py` 未建。
+- [x] `python scripts/validate_doc_status.py` 无 ERROR。
 
 ## 测试命令
 
