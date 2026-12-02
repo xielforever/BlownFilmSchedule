@@ -385,6 +385,13 @@ class TestSchedulePolicySettings(unittest.TestCase):
                 "due_window_mins": 1440,
                 "due_window_top_k": 4,
             },
+            rolling_stability_policy={
+                "enabled": False,
+                "reference_run_id": None,
+                "machine_change_penalty": 10_000,
+                "start_shift_penalty_per_min": 100,
+                "sequence_change_penalty": 0,
+            },
             tardiness_weights={
                 "vip_urgent": 100,
                 "high": 50,
@@ -515,6 +522,32 @@ class TestSchedulePolicySettings(unittest.TestCase):
         self.assertEqual(snapshot["enabled_rule_counts"]["material_switch"]["enabled"], 2)
         self.assertEqual(snapshot["runtime_rule_source"], "db_only")
         self.assertFalse(snapshot["fallback_setup_used"])
+
+    def test_policy_snapshot_captures_rolling_stability(self):
+        snapshot = schedule_router._policy_snapshot(
+            {
+                **schedule_router.POLICY_DEFAULTS,
+                "rolling_stability_enabled": True,
+                "rolling_stability_machine_change_penalty": 50_000,
+            },
+            {},
+        )
+        block = snapshot["rolling_stability"]
+        self.assertTrue(block["enabled"])
+        self.assertEqual(block["machine_change_penalty"], 50_000)
+        self.assertFalse(block["sequence_change_penalty"])
+
+    def test_policy_snapshot_mismatch_detects_rolling_stability_change(self):
+        saved = schedule_router._policy_snapshot(
+            {**schedule_router.POLICY_DEFAULTS, "rolling_stability_enabled": False},
+            {},
+        )
+        current = schedule_router._policy_snapshot(
+            {**schedule_router.POLICY_DEFAULTS, "rolling_stability_enabled": True},
+            {},
+        )
+        message = schedule_router._policy_snapshot_mismatch(saved, current)
+        self.assertIn("滚动稳定性", message or "")
 
     def test_policy_update_requires_non_empty_change_reason(self):
         with self.assertRaises(schedule_router.HTTPException) as raised:

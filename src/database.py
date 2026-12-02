@@ -40,6 +40,7 @@ WAVE2_MIGRATION_PATHS = (
     os.path.join(_MIGRATIONS_DIR, "002_wave2_r201_r202.sql"),
     os.path.join(_MIGRATIONS_DIR, "003_wave2_r203_r208.sql"),
 )
+WAVE4_MIGRATION_PATH = os.path.join(_MIGRATIONS_DIR, "004_wave4_rolling_stability.sql")
 # Back-compat for tests referencing single migration path
 WAVE2_MIGRATION_PATH = WAVE2_MIGRATION_PATHS[0]
 
@@ -395,6 +396,17 @@ class DatabaseManager:
         self.conn.commit()
         logger.info("数据库 Schema 初始化完成（15 张表）")
 
+    def ensure_wave4_schema(self) -> None:
+        """Apply Wave 4 additive migrations when present."""
+        if not os.path.isfile(WAVE4_MIGRATION_PATH):
+            return
+        with open(WAVE4_MIGRATION_PATH, "r", encoding="utf-8") as f:
+            sql = f.read()
+        with self.conn.cursor() as cur:
+            cur.execute(sql)
+        self.conn.commit()
+        logger.info("Wave 4 schema migration applied: %s", os.path.basename(WAVE4_MIGRATION_PATH))
+
     def ensure_wave2_schema(self) -> None:
         """Apply Wave 2 additive migrations (R201–R208) when present."""
         applied = []
@@ -670,6 +682,7 @@ class DatabaseManager:
                 WHERE lifecycle_status IS NULL
             """)
         self.conn.commit()
+        self.ensure_wave4_schema()
 
     # ─── 主数据导入 ───────────────────────────────────────
 
@@ -806,7 +819,12 @@ class DatabaseManager:
                 ADD COLUMN IF NOT EXISTS manual_adjust_review_tardiness_threshold_mins INTEGER NOT NULL DEFAULT 0,
                 ADD COLUMN IF NOT EXISTS policy_version INTEGER NOT NULL DEFAULT 1,
                 ADD COLUMN IF NOT EXISTS updated_by VARCHAR(50),
-                ADD COLUMN IF NOT EXISTS change_reason TEXT
+                ADD COLUMN IF NOT EXISTS change_reason TEXT,
+                ADD COLUMN IF NOT EXISTS rolling_stability_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN IF NOT EXISTS rolling_stability_reference_run_id INTEGER,
+                ADD COLUMN IF NOT EXISTS rolling_stability_machine_change_penalty INTEGER NOT NULL DEFAULT 10000,
+                ADD COLUMN IF NOT EXISTS rolling_stability_start_shift_penalty_per_min INTEGER NOT NULL DEFAULT 100,
+                ADD COLUMN IF NOT EXISTS rolling_stability_sequence_change_penalty INTEGER NOT NULL DEFAULT 0
         """)
 
     def _load_schedule_policy(self, cur) -> Dict[str, bool]:

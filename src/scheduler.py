@@ -64,6 +64,8 @@ class ScheduleResult:
         self.tasks: List[ScheduledTask] = []
         self.phase1_score: int = 0
         self.phase2_score: int = 0
+        self.phase3_score: int = 0
+        self.stability_metrics: Dict[str, int] = {}
         self.validation_errors: List[str] = []
         self.machine_sequences: Dict[str, List[ScheduledTask]] = {}
         self.diagnostics: List[Diagnostic] = []
@@ -362,6 +364,7 @@ class AdvancedMedicalAPS:
         solver_profile_policy: Optional[Dict] = None,
         candidate_acceptance_policy: Optional[Dict] = None,
         arc_pruning_policy: Optional[Dict] = None,
+        rolling_stability_policy: Optional[Dict] = None,
         tardiness_weights: Optional[Dict] = None,
         scrap_weights: Optional[Dict] = None,
     ):
@@ -374,6 +377,9 @@ class AdvancedMedicalAPS:
         self.solver_profile_policy = self._normalize_solver_profile_policy(solver_profile_policy)
         self.candidate_acceptance_policy = self._normalize_candidate_acceptance_policy(candidate_acceptance_policy)
         self.arc_pruning_policy = self._normalize_arc_pruning_policy(arc_pruning_policy)
+        from src.rolling_stability import normalize_rolling_stability_policy
+
+        self.rolling_stability_policy = normalize_rolling_stability_policy(rolling_stability_policy)
 
     @staticmethod
     def _normalize_continuous_run_policy(policy: Optional[Dict]) -> Dict:
@@ -665,8 +671,18 @@ class AdvancedMedicalAPS:
         machines: List[BlownFilmMachineModel],
         locked_tasks: Optional[List[ScheduledTask]] = None,
         domain_context=None,
+        reference_assignments=None,
+        planning_anchor_mins: int = 0,
     ) -> ScheduleResult:
-        """执行两阶段分层求解，返回排程结果"""
+        """执行两/三阶段词典序求解，返回排程结果"""
+        from src.rolling_stability import (
+            ReferenceAssignment,
+            filter_reference_assignments,
+            measure_stability_cost,
+            references_for_orders,
+        )
+
+        reference_assignments = reference_assignments or []
         if hasattr(self.setup_mgr, "reset_runtime_observations"):
             self.setup_mgr.reset_runtime_observations()
 
@@ -889,6 +905,76 @@ class AdvancedMedicalAPS:
                                    setup_cache, result)
             result.status = status2
             logger.info("第二阶段完成: status=%s, total_setup=%d", status2, setup_score)
+
+        phase2_elapsed = float((result.solver_metrics.get("phase_2") or {}).get("wall_time") or 0.0)
+        active_refs = []
+        if self.rolling_stability_policy.get("enabled"):
+            scoped = filter_reference_assignments(
+                list(reference_assignments),
+                planning_anchor_mins=planning_anchor_mins,
+            )
+            active_refs = references_for_orders(scoped, orders)
+
+        stability_penalty_active = (
+            int(self.rolling_stability_policy.get("machine_change_penalty") or 0) > 0
+            or int(self.rolling_stability_policy.get("start_shift_penalty_per_min") or 0) > 0
+        )
+        if phase2_result is not None and active_refs and stability_penalty_active:
+            logger.info("═══ 第三阶段：滚动稳定性 ═══")
+            setup_bound = int(result.phase2_score)
+            phase3_result = self._solve_phase(
+                orders,
+                machines,
+                eligible,
+                setup_cache,
+                duration_cache,
+                H,
+                phase=3,
+                tardiness_bound=phase2_tardiness_bound,
+                setup_bound=setup_bound,
+                reference_assignments=active_refs,
+                locked_tasks_by_order_id=locked_tasks_by_order_id,
+                external_locked_tasks=external_locked_tasks,
+                time_limit_seconds=self._remaining_time_limit_seconds(phase1_elapsed + phase2_elapsed),
+            )
+            result.solver_metrics["phase_3"] = getattr(self, "_last_phase_metrics", {})
+            result.solver_metrics["phase_3"].update({
+                "tardiness_bound": phase2_tardiness_bound,
+                "setup_bound": setup_bound,
+                "reference_task_count": len(active_refs),
+            })
+            if phase3_result is not None:
+                status3, solver3, vars3, stability_score = phase3_result
+                result.phase3_score = stability_score
+                result.tasks = []
+                result.machine_sequences = {}
+                self._extract_solution(
+                    solver3,
+                    vars3,
+                    orders,
+                    machines,
+                    eligible,
+                    setup_cache,
+                    result,
+                )
+                result.status = status3
+                logger.info("第三阶段完成: status=%s, stability_cost=%d", status3, stability_score)
+            else:
+                logger.warning(
+                    "第三阶段稳定性优化未获得可行解，保留第二阶段结果: status=%s",
+                    getattr(self, "_last_solver_status", "UNKNOWN"),
+                )
+
+        if self.rolling_stability_policy.get("enabled") and active_refs:
+            result.stability_metrics = measure_stability_cost(
+                result,
+                active_refs,
+                machines,
+                self.rolling_stability_policy,
+            )
+            result.solver_metrics["stability"] = dict(result.stability_metrics)
+        else:
+            result.stability_metrics = {"total": 0, "machine_change": 0, "start_shift": 0, "sequence_change": 0}
 
         self._defer_late_candidates_after_solve(result)
 
@@ -1290,11 +1376,14 @@ class AdvancedMedicalAPS:
         locked_tasks_by_order_id=None,
         external_locked_tasks=None,
         time_limit_seconds: Optional[float] = None,
+        setup_bound: Optional[int] = None,
+        reference_assignments=None,
     ):
         """
         构建并求解单阶段 CP-SAT 模型。
         phase=1: 目标=最小化加权延期
         phase=2: 锁死延期≤tardiness_bound, 目标=最小化换产时间
+        phase=3: 锁死交期与换产界，目标=最小化稳定性成本
         返回 (status_str, solver, vars_dict, objective_value) 或 None
         """
         n = len(orders)
@@ -1558,6 +1647,16 @@ class AdvancedMedicalAPS:
             for rejected in rejected_candidates.values()
         )
 
+        if setup_delay_vars:
+            total_setup = model.new_int_var(0, H * n, 'total_setup')
+            model.add(total_setup == sum(setup_delay_vars))
+        else:
+            total_setup = model.new_int_var(0, 0, 'total_setup')
+
+        stability_policy = self.rolling_stability_policy
+        machine_change_penalty = int(stability_policy.get("machine_change_penalty") or 0)
+        start_shift_penalty = int(stability_policy.get("start_shift_penalty_per_min") or 0)
+
         if phase == 1:
             late_penalty_term = 0
             if total_late_orders is not None:
@@ -1572,12 +1671,10 @@ class AdvancedMedicalAPS:
                 + candidate_rejection_cost
                 + total_starts
             )
-        else:
+        elif phase == 2:
             # 第二阶段：锁死交期，最小化换产时间，次要目标尽量提早开工
             model.add(total_tardiness <= tardiness_bound)
             if setup_delay_vars:
-                total_setup = model.new_int_var(0, H * n, 'total_setup')
-                model.add(total_setup == sum(setup_delay_vars))
                 model.minimize(
                     total_setup * 10000
                     + total_tardiness * self.solver_quality_policy["phase2_tardiness_weight"]
@@ -1585,12 +1682,56 @@ class AdvancedMedicalAPS:
                     + total_starts
                 )
             else:
-                total_setup = model.new_int_var(0, 0, 'total_setup')
                 model.minimize(
                     total_tardiness * self.solver_quality_policy["phase2_tardiness_weight"]
                     + candidate_rejection_cost
                     + total_starts
                 )
+        elif phase == 3:
+            model.add(total_tardiness <= tardiness_bound)
+            if setup_bound is not None:
+                model.add(total_setup <= int(setup_bound))
+            machine_id_to_idx = {machine.machine_id: m_idx for m_idx, machine in enumerate(machines)}
+            order_id_to_idx = {order.order_id: idx for idx, order in enumerate(orders)}
+            stability_terms = []
+            reference_assignments = reference_assignments or []
+            for ref in reference_assignments:
+                idx = order_id_to_idx.get(ref.order_id)
+                ref_m_idx = machine_id_to_idx.get(ref.machine_id)
+                if idx is None or ref_m_idx is None or ref_m_idx not in eligible[idx]:
+                    continue
+                on_ref_machine = presence[idx][ref_m_idx]
+                machine_deviated = model.new_bool_var(f"stability_mc_{idx}_{ref.order_id}")
+                model.add(machine_deviated == on_ref_machine.negated())
+                machine_term = model.new_int_var(0, machine_change_penalty, f"stability_mcost_{idx}")
+                model.add(machine_term == machine_deviated * machine_change_penalty)
+                stability_terms.append(machine_term)
+                for m_idx in eligible[idx]:
+                    shift_m = model.new_int_var(0, H, f"stability_shift_{idx}_{m_idx}")
+                    model.add(shift_m >= starts[idx][m_idx] - int(ref.start_mins)).only_enforce_if(
+                        presence[idx][m_idx]
+                    )
+                    model.add(shift_m >= int(ref.start_mins) - starts[idx][m_idx]).only_enforce_if(
+                        presence[idx][m_idx]
+                    )
+                    model.add(shift_m == 0).only_enforce_if(presence[idx][m_idx].negated())
+                    if start_shift_penalty > 0:
+                        shift_cost = model.new_int_var(0, H * start_shift_penalty, f"stability_scost_{idx}_{m_idx}")
+                        model.add(shift_cost == shift_m * start_shift_penalty)
+                        stability_terms.append(shift_cost)
+            total_stability = model.new_int_var(0, H * n * (machine_change_penalty + H * start_shift_penalty + 1), "total_stability")
+            if stability_terms:
+                model.add(total_stability == sum(stability_terms))
+            else:
+                model.add(total_stability == 0)
+            model.minimize(
+                total_stability
+                + total_tardiness * self.solver_quality_policy["phase2_tardiness_weight"]
+                + candidate_rejection_cost
+                + total_starts
+            )
+        else:
+            raise ValueError(f"unsupported solver phase: {phase}")
 
         # ─── 求解 ───
         solver = cp_model.CpSolver()
@@ -1611,6 +1752,8 @@ class AdvancedMedicalAPS:
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             if phase == 1:
                 obj_val = int(solver.value(total_tardiness))
+            elif phase == 3:
+                obj_val = int(solver.value(total_stability))
             else:
                 obj_val = int(solver.value(total_setup))
             objective_for_metrics = obj_val

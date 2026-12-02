@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from src.learned_stats import DEFAULT_MIN_CONFIDENCE, LearnedStatsStore
 from src.models import BlownFilmMachineModel, ProductionOrderModel
 
 # Sentinel for inactive extruder positions in 3↔5 layer transitions.
@@ -24,6 +25,9 @@ class SchedulingDomainContext:
     released_inventory_kg: Dict[str, float] = field(default_factory=dict)
     legacy_hourly_rate_allowed: bool = False
     medical_capability_strict: bool = True
+    adopt_learned_rates: bool = False
+    learned_stats: Optional[LearnedStatsStore] = None
+    learned_rate_min_confidence: float = DEFAULT_MIN_CONFIDENCE
 
     @classmethod
     def permissive(cls) -> "SchedulingDomainContext":
@@ -186,6 +190,15 @@ def resolve_duration_rate_kg_h(
     context: Optional[SchedulingDomainContext],
 ) -> Tuple[Optional[float], str]:
     version_id = order.recipe_version_id
+    if (
+        context
+        and context.adopt_learned_rates
+        and context.learned_stats
+        and version_id
+    ):
+        learned = context.learned_stats.suggest_rate_kg_h(machine.machine_id, version_id)
+        if learned is not None:
+            return float(learned.observed_rate_kg_h), "learned_adopted"
     if version_id and version_id in (machine.recipe_standard_rates_kg_h or {}):
         return float(machine.recipe_standard_rates_kg_h[version_id]), "machine_recipe"
     if context and context.legacy_hourly_rate_allowed and machine.hourly_output_kg > 0:

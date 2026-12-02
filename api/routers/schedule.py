@@ -290,6 +290,11 @@ POLICY_VALUE_KEYS = (
     "weekly_disinfection_day",
     "weekly_disinfection_start_time",
     "weekly_disinfection_duration_mins",
+    "rolling_stability_enabled",
+    "rolling_stability_reference_run_id",
+    "rolling_stability_machine_change_penalty",
+    "rolling_stability_start_shift_penalty_per_min",
+    "rolling_stability_sequence_change_penalty",
 )
 
 
@@ -359,6 +364,11 @@ POLICY_DEFAULTS = {
     "weekly_disinfection_day": 7,
     "weekly_disinfection_start_time": "08:00",
     "weekly_disinfection_duration_mins": 280,
+    "rolling_stability_enabled": False,
+    "rolling_stability_reference_run_id": None,
+    "rolling_stability_machine_change_penalty": 10_000,
+    "rolling_stability_start_shift_penalty_per_min": 100,
+    "rolling_stability_sequence_change_penalty": 0,
 }
 
 
@@ -896,6 +906,22 @@ def _policy_snapshot(settings: dict, enabled_rule_counts: dict | None = None) ->
         "enabled_rule_counts": enabled_rule_counts or {},
         "runtime_rule_source": "db_only",
         "fallback_setup_used": False,
+        "rolling_stability": {
+            "enabled": bool(settings.get("rolling_stability_enabled", False)),
+            "reference_run_id": settings.get("rolling_stability_reference_run_id"),
+            "machine_change_penalty": max(
+                0,
+                int(settings.get("rolling_stability_machine_change_penalty") or 10_000),
+            ),
+            "start_shift_penalty_per_min": max(
+                0,
+                int(settings.get("rolling_stability_start_shift_penalty_per_min") or 100),
+            ),
+            "sequence_change_penalty": max(
+                0,
+                int(settings.get("rolling_stability_sequence_change_penalty") or 0),
+            ),
+        },
     }
 
 
@@ -926,6 +952,8 @@ def _policy_snapshot_mismatch(saved: dict | None, current: dict | None) -> str |
         return "manual adjustment review policy changed; rerun pre-schedule before publishing."
     if (saved.get("enabled_rule_counts") or {}) != (current.get("enabled_rule_counts") or {}):
         return "启用规则数量已变化，请重新预排后再发布。"
+    if (saved.get("rolling_stability") or {}) != (current.get("rolling_stability") or {}):
+        return "滚动稳定性策略已变化，请重新预排后再发布。"
     return None
 
 
@@ -934,6 +962,12 @@ def _policy_snapshot_validation_item(saved: dict | None, current: dict | None) -
     if not message:
         return None
     return _validation_item("error", "policy_snapshot_stale", message)
+
+
+def _rolling_stability_policy(settings: dict) -> dict[str, Any]:
+    from src.rolling_stability import rolling_stability_from_settings
+
+    return rolling_stability_from_settings(settings)
 
 
 def _continuous_run_policy(
@@ -1217,6 +1251,7 @@ def _build_scheduler(
             "due_window_mins": int(settings.get("arc_pruning_due_window_mins") or 0),
             "due_window_top_k": int(settings.get("arc_pruning_due_window_top_k") or 0),
         },
+        rolling_stability_policy=_rolling_stability_policy(settings),
         tardiness_weights=tardiness_weights,
         scrap_weights=scrap_weights,
     )
@@ -4564,7 +4599,23 @@ def create_preplan(
         )
         aps = _build_scheduler(setup_mgr, settings, provenance)
         locked_tasks = _load_preplan_locked_tasks(cur, orders, machines)
-        result = aps.run(orders, machines, locked_tasks=locked_tasks)
+        from src.rolling_stability import load_reference_schedule_tasks, resolve_reference_run_id
+
+        planning_anchor_mins = 0
+        reference_run_id = resolve_reference_run_id(db, settings)
+        reference_assignments = load_reference_schedule_tasks(
+            db,
+            reference_run_id,
+            planning_anchor_mins=planning_anchor_mins,
+        )
+        result = aps.run(
+            orders,
+            machines,
+            locked_tasks=locked_tasks,
+            reference_assignments=reference_assignments,
+            planning_anchor_mins=planning_anchor_mins,
+            domain_context=getattr(manager, "scheduling_domain", None),
+        )
         run_id = manager.save_schedule_result(
             result,
             triggered_by=user.username,
