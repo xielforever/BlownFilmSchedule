@@ -19,6 +19,18 @@ def _parse_bool(value: Any, default: bool = False) -> bool:
 
 
 @dataclass
+class RecipeLayer:
+    """Structured recipe layer (Wave 2); optional on orders until W3."""
+
+    layer_index: int
+    layer: str
+    material_grade: str
+    ratio_pct: Optional[float] = None
+    recipe_version_id: Optional[str] = None
+    extruder_position: Optional[int] = None
+
+
+@dataclass
 class ProductionOrderModel:
     """生产订单内存规范模型类"""
 
@@ -47,6 +59,8 @@ class ProductionOrderModel:
 
     # 运行时注入的配方信息
     recipe_materials: List[str] = field(default_factory=list)
+    recipe_layers: List[RecipeLayer] = field(default_factory=list)
+    recipe_ratios_pct: List[Optional[float]] = field(default_factory=list)
 
     # 排程结果（求解后填充）
     assigned_machine_id: Optional[str] = None

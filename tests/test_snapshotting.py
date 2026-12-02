@@ -17,6 +17,9 @@ class _EmptySnapshotCursor:
     def execute(self, *_args, **_kwargs):
         self._rows = []
 
+    def fetchone(self):
+        return {"exists": False}
+
     def fetchall(self):
         return self._rows
 
