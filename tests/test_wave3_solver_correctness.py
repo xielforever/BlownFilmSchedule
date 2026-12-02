@@ -1,0 +1,249 @@
+"""Wave 3 deterministic domain scenarios (audit §10 subset)."""
+
+from src.data_ingestion import BlownFilmDataIngestionPipeline
+from src.diagnostics import evaluate_machine_fit
+from src.models import BlownFilmMachineModel, ProductionOrderModel, RecipeLayer
+from src.order_screening import screen_order, screen_orders
+from src.scheduler import SetupCalculator
+from src.setup_matrices import SetupMatricesManager
+from src.solver_domain import (
+    EMPTY_LAYER_SLOT,
+    SchedulingDomainContext,
+    apply_material_reservations,
+    recipe_materials_for_product,
+)
+from src.snapshotting import ORDER_SNAPSHOT_FIELDS, build_order_snapshot
+
+
+def _order(**kwargs) -> ProductionOrderModel:
+    base = dict(
+        order_id="ORD-1",
+        product_type="Film-A",
+        target_width=500,
+        target_thickness=40,
+        total_quantity_kg=1000,
+        cleanroom_req="Class_10K",
+        customer_class="STANDARD",
+        order_class="NORMAL",
+        corona_req=False,
+        core_size_inch=3,
+        due_date_mins=5000,
+        order_date_mins=0,
+        material_available_mins=0,
+        recipe_materials=["G1", "G2", "G3"],
+    )
+    base.update(kwargs)
+    return ProductionOrderModel(**base)
+
+
+def _machine(**kwargs) -> BlownFilmMachineModel:
+    base = dict(
+        machine_id="BF-01",
+        name="BF-01",
+        cleanroom_level="Class_10K",
+        layer_structure=5,
+        die_diameter_mm=300,
+        min_width=200,
+        max_width=1500,
+        min_thickness=20,
+        max_thickness=120,
+        hourly_output_kg=500,
+        max_slitting_lanes=4,
+        corona_capable=True,
+        process_route="UPWARD_AIR",
+        process_routes_eligible=["UPWARD_AIR"],
+        capability_data_loaded=True,
+    )
+    base.update(kwargs)
+    return BlownFilmMachineModel(**base)
+
+
+def test_unknown_product_type_does_not_fallback_to_standard_med_ldpe():
+    recipes = {"Known": ["Gr-A"]}
+    assert recipe_materials_for_product(recipes, "Unknown-X") == []
+
+    pipeline = BlownFilmDataIngestionPipeline()
+    import io
+    import pandas as pd
+
+    order_df = pd.DataFrame(
+        [[
+            "O-MISS",
+            "Unknown-X",
+            500,
+            40,
+            1000,
+            "Class_10K",
+            "2026-05-17 08:00",
+            "2026-05-20 08:00",
+            "STANDARD",
+            "NORMAL",
+            "NO",
+            3,
+        ]],
+        columns=list(range(12)),
+    )
+    orders = pipeline._parse_orders(order_df, recipes)
+    assert orders[0].recipe_materials == []
+    blocked = screen_order(orders[0], [_machine()], product_exists=False)
+    assert blocked["code"] in {"missing_product", "missing_recipe"}
+
+
+def test_missing_recipe_blocks_screening():
+    order = _order(recipe_materials=[], product_type="MISSING")
+    item = screen_order(order, [_machine()], product_exists=True)
+    assert item["screening_status"] == "blocked"
+    assert item["code"] == "missing_recipe"
+
+
+def test_excluded_medical_grade_blocks_commercial_order():
+    context = SchedulingDomainContext(
+        grade_qualification={"G1": "EXCLUDED_MEDICAL", "G2": "APPROVED", "G3": "APPROVED"},
+    )
+    item = screen_order(_order(), [_machine()], domain_context=context)
+    assert item["code"] == "medical_grade_excluded"
+
+
+def test_trial_only_grade_blocks_commercial_medical():
+    context = SchedulingDomainContext(
+        grade_qualification={
+            "G1": "TECHNICAL_TRIAL_ONLY",
+            "G2": "APPROVED",
+            "G3": "APPROVED",
+        },
+    )
+    item = screen_order(_order(), [_machine()], domain_context=context)
+    assert item["code"] == "medical_grade_trial_only"
+
+
+def test_water_quench_on_upward_air_machine_blocked():
+    order = _order(process_route="DOWNWARD_WATER_QUENCH")
+    machine = _machine(process_route="UPWARD_AIR", process_routes_eligible=["UPWARD_AIR"])
+    fit = evaluate_machine_fit(
+        order,
+        machine,
+        domain_context=SchedulingDomainContext(
+            recipe_process_route_by_product={"Film-A": "DOWNWARD_WATER_QUENCH"},
+        ),
+    )
+    assert not fit.eligible
+    assert any(issue.code == "eligibility.process_route_mismatch" for issue in fit.issues)
+
+
+def test_three_to_five_layer_setup_includes_empty_transitions():
+    mgr = SetupMatricesManager()
+    mgr.same_material_time = 0
+    mgr.missing_material_switch_fallback_mins = 0
+    mgr.material_switch_matrix[("A", "A")] = 10
+    mgr.material_switch_matrix[(EMPTY_LAYER_SLOT, "D")] = 55
+    mgr.material_switch_matrix[(EMPTY_LAYER_SLOT, "E")] = 45
+    calc = SetupCalculator(mgr)
+
+    prev = _order(
+        order_id="O3",
+        recipe_materials=["A", "B", "C"],
+    )
+    nxt = _order(
+        order_id="O5",
+        recipe_materials=["A", "B", "C", "D", "E"],
+    )
+    machine = _machine(layer_structure=5)
+    setup = calc.calculate_setup_time(prev, nxt, machine)
+    assert setup == 55
+
+
+def test_five_to_three_layer_setup_includes_deactivation():
+    mgr = SetupMatricesManager()
+    mgr.same_material_time = 0
+    mgr.missing_material_switch_fallback_mins = 0
+    mgr.material_switch_matrix[("A", "A")] = 10
+    mgr.material_switch_matrix[("D", EMPTY_LAYER_SLOT)] = 70
+    mgr.material_switch_matrix[("E", EMPTY_LAYER_SLOT)] = 50
+    calc = SetupCalculator(mgr)
+
+    prev = _order(order_id="O5", recipe_materials=["A", "B", "C", "D", "E"])
+    nxt = _order(order_id="O3", recipe_materials=["A", "B", "C"])
+    machine = _machine(layer_structure=5)
+    setup = calc.calculate_setup_time(prev, nxt, machine)
+    assert setup == 70
+
+
+def test_two_orders_cannot_both_consume_insufficient_stock():
+    context = SchedulingDomainContext(
+        released_inventory_kg={"G1": 600.0},
+        grade_qualification={"G1": "APPROVED"},
+    )
+    order_a = _order(
+        order_id="A",
+        due_date_mins=100,
+        total_quantity_kg=500,
+        recipe_materials=["G1"],
+        recipe_layers=[RecipeLayer(1, "A", "G1", 100.0)],
+    )
+    order_b = _order(
+        order_id="B",
+        due_date_mins=200,
+        total_quantity_kg=500,
+        recipe_materials=["G1"],
+        recipe_layers=[RecipeLayer(1, "A", "G1", 100.0)],
+    )
+    shortages = apply_material_reservations([order_a, order_b], context)
+    shortage_ids = {row.order_id for row in shortages}
+    assert "B" in shortage_ids
+    screened = screen_orders(
+        [order_a, order_b],
+        [_machine()],
+        domain_context=context,
+        material_shortage_order_ids=shortage_ids,
+    )
+    by_id = {item["order_id"]: item for item in screened["items"]}
+    assert by_id["A"]["code"] == "ready"
+    assert by_id["B"]["code"] == "material_shortage"
+
+
+def test_corona_required_on_non_corona_machine_blocks():
+    order = _order(corona_req=True)
+    machine = _machine(corona_capable=False)
+    fit = evaluate_machine_fit(order, machine)
+    assert not fit.eligible
+    assert any(issue.code == "eligibility.corona_required" for issue in fit.issues)
+
+
+def test_recipe_machine_rate_used_for_duration():
+    order = _order(
+        recipe_version_id="RV-Film-A-01",
+        total_quantity_kg=600,
+    )
+    machine = _machine(
+        hourly_output_kg=100,
+        recipe_standard_rates_kg_h={"RV-Film-A-01": 300.0},
+    )
+    context = SchedulingDomainContext(legacy_hourly_rate_allowed=False)
+    assert machine.calculate_duration(order, context) == 120
+
+
+def test_order_snapshot_includes_w3_solver_fields():
+    assert "corona_req" in ORDER_SNAPSHOT_FIELDS
+    assert "recipe_version_id" in ORDER_SNAPSHOT_FIELDS
+    snap = build_order_snapshot(
+        {
+            "order_id": "O1",
+            "product_type": "Film-A",
+            "target_width": 500,
+            "target_thickness": 40,
+            "total_quantity_kg": 1000,
+            "cleanroom_req": "Class_10K",
+            "order_class": "NORMAL",
+            "due_date": "2026-05-20",
+            "material_available_time": None,
+            "status": "PENDING",
+            "priority_override": None,
+            "corona_req": True,
+            "core_size_inch": 6,
+            "customer_class": "VIP",
+            "recipe_version_id": "RV-1",
+            "hygiene_change_class": "MED_CONTACT",
+        }
+    )
+    assert snap["fields"]["corona_req"] is True
+    assert snap["fields"]["recipe_version_id"] == "RV-1"

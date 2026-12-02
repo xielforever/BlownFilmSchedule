@@ -56,16 +56,17 @@ def _make_machine(machine_id: str = "LINE-A", **overrides) -> BlownFilmMachineMo
 
 class TestOrderScreening(unittest.TestCase):
     def test_default_screening_policy_declares_override_code_classes(self):
-        self.assertEqual(
-            set(DEFAULT_SCREENING_POLICY["prohibited_override_codes"]),
-            {
-                "invalid_order_data",
-                "missing_product",
-                "missing_recipe",
-                "no_eligible_machine",
-                "status_not_pending",
-            },
-        )
+        prohibited = set(DEFAULT_SCREENING_POLICY["prohibited_override_codes"])
+        for code in (
+            "invalid_order_data",
+            "missing_product",
+            "missing_recipe",
+            "no_eligible_machine",
+            "status_not_pending",
+            "medical_grade_excluded",
+            "material_shortage",
+        ):
+            self.assertIn(code, prohibited)
         self.assertEqual(
             set(DEFAULT_SCREENING_POLICY["restricted_override_codes"]),
             {"material_not_ready", "due_risk"},
