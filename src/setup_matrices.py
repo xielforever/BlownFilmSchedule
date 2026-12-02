@@ -11,6 +11,7 @@ import logging
 from typing import Dict, List, Tuple, Optional, Any
 
 from src.config import DEFAULT_MATERIAL_SWITCH_TIME_MINS
+from src.solver_domain import EMPTY_LAYER_SLOT
 
 logger = logging.getLogger(__name__)
 
@@ -299,6 +300,8 @@ class SetupMatricesManager:
 
     def get_material_switch_time(self, from_grade: str, to_grade: str) -> int:
         """查询原料切换耗时（单层）"""
+        from_grade = from_grade if from_grade is not None else EMPTY_LAYER_SLOT
+        to_grade = to_grade if to_grade is not None else EMPTY_LAYER_SLOT
         key = (from_grade, to_grade)
         if key in self.material_switch_matrix:
             return self.material_switch_matrix[key]

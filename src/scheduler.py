@@ -128,9 +128,11 @@ class SetupCalculator:
         setup = 0
 
         # 1. 材质切换（并发 Max）：多螺杆并行清洗，取最慢层
+        from src.solver_domain import align_layer_materials
+
+        m_from, _, m_to = align_layer_materials(m_from, m_to)
         mat_times = []
-        num_layers = min(len(m_from), len(m_to))
-        for l in range(num_layers):
+        for l in range(len(m_from)):
             t_layer = self.mgr.get_material_switch_time(m_from[l], m_to[l])
             mat_times.append(t_layer)
         if mat_times:
@@ -198,9 +200,11 @@ class SetupCalculator:
                 **evidence,
             })
 
+        from src.solver_domain import align_layer_materials
+
+        m_from, _, m_to = align_layer_materials(m_from, m_to)
         mat_times = []
-        num_layers = min(len(m_from), len(m_to))
-        for layer in range(num_layers):
+        for layer in range(len(m_from)):
             mat_times.append(self.mgr.get_material_switch_time(m_from[layer], m_to[layer]))
         material_mins = max(mat_times) if mat_times else 0
         add_component(
@@ -285,9 +289,11 @@ class SetupCalculator:
 
         scrap = 0.0
 
+        from src.solver_domain import align_layer_materials
+
+        m_from, _, m_to = align_layer_materials(m_from, m_to)
         # 1. 材质切换废料（逐层 Sum，非 Max）
-        num_layers = min(len(m_from), len(m_to))
-        for l in range(num_layers):
+        for l in range(len(m_from)):
             configured_scrap = self.mgr.get_material_switch_scrap(m_from[l], m_to[l])
             if configured_scrap is not None:
                 scrap += configured_scrap
@@ -631,6 +637,7 @@ class AdvancedMedicalAPS:
         orders: List[ProductionOrderModel],
         machines: List[BlownFilmMachineModel],
         locked_tasks: Optional[List[ScheduledTask]] = None,
+        domain_context=None,
     ) -> ScheduleResult:
         """执行两阶段分层求解，返回排程结果"""
         if hasattr(self.setup_mgr, "reset_runtime_observations"):
@@ -649,7 +656,10 @@ class AdvancedMedicalAPS:
         schedulable_orders: List[ProductionOrderModel] = []
         blocked_log_lines: List[str] = []
         for order_item in original_orders:
-            fits = [evaluate_machine_fit(order_item, m) for m in machines]
+            fits = [
+                evaluate_machine_fit(order_item, m, domain_context=domain_context)
+                for m in machines
+            ]
             if any(fit.eligible for fit in fits):
                 if self._is_planning_window_deferred(order_item):
                     result.deferred_orders.append({

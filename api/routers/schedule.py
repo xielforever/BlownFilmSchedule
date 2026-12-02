@@ -37,6 +37,7 @@ from src.order_screening import DEFAULT_SCREENING_POLICY, build_screening_snapsh
 from src.models import ProductionOrderModel
 from src.scheduler import AdvancedMedicalAPS, ScheduledTask, SetupCalculator
 from src.snapshotting import (
+    ORDER_SNAPSHOT_FIELDS,
     build_input_snapshot,
     build_machine_capability_snapshot,
     build_maintenance_calendar_snapshot,
@@ -65,18 +66,6 @@ _CURRENT_JOB = {
     "stderr_tail": "",
     "diagnostics": [],
 }
-ORDER_SNAPSHOT_FIELDS = (
-    "product_type",
-    "target_width",
-    "target_thickness",
-    "total_quantity_kg",
-    "cleanroom_req",
-    "order_class",
-    "due_date",
-    "material_available_time",
-    "status",
-    "priority_override",
-)
 VALIDATION_SUMMARY_VERSION = "preplan-validation-v1"
 VALIDATION_LEVELS = {"info", "warning", "publish_blocker", "invalid"}
 VALIDATION_BLOCKING_LEVELS = {"publish_blocker", "invalid"}

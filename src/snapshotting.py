@@ -20,6 +20,11 @@ ORDER_SNAPSHOT_FIELDS = (
     "material_available_time",
     "status",
     "priority_override",
+    "corona_req",
+    "core_size_inch",
+    "customer_class",
+    "recipe_version_id",
+    "hygiene_change_class",
 )
 
 MACHINE_CAPABILITY_FIELDS = (
@@ -34,6 +39,8 @@ MACHINE_CAPABILITY_FIELDS = (
     "max_thickness",
     "hourly_output_kg",
     "max_slitting_lanes",
+    "process_route",
+    "corona_capable",
 )
 
 MAINTENANCE_CALENDAR_FIELDS = (
@@ -60,7 +67,7 @@ PROCESS_FIELDS = (
     "recipe_version_id",
 )
 
-# Wave 2 R208 registry (active ORDER_SNAPSHOT_FIELDS unchanged until W3 stale gates)
+# Wave 2 R208 registry; W3 ORDER_SNAPSHOT_FIELDS includes solver-relevant order fields.
 SNAPSHOT_REGISTRY_VERSION = 2
 
 REGISTERED_ORDER_SNAPSHOT_FIELDS = (

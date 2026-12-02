@@ -61,6 +61,9 @@ class ProductionOrderModel:
     recipe_materials: List[str] = field(default_factory=list)
     recipe_layers: List[RecipeLayer] = field(default_factory=list)
     recipe_ratios_pct: List[Optional[float]] = field(default_factory=list)
+    recipe_version_id: Optional[str] = None
+    process_route: Optional[str] = None
+    hygiene_change_class: Optional[str] = None
 
     # 排程结果（求解后填充）
     assigned_machine_id: Optional[str] = None
@@ -142,6 +145,9 @@ class BlownFilmMachineModel:
     process_route: Optional[str] = None
     corona_capable: bool = False
     recipe_standard_rates_kg_h: Dict[str, float] = field(default_factory=dict)
+    process_routes_eligible: List[str] = field(default_factory=list)
+    polymer_families_eligible: List[str] = field(default_factory=list)
+    capability_data_loaded: bool = False
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "BlownFilmMachineModel":
@@ -176,23 +182,21 @@ class BlownFilmMachineModel:
             forbidden_calendar=calendar,
         )
 
-    def can_produce(self, order: ProductionOrderModel) -> bool:
+    def can_produce(self, order: ProductionOrderModel, domain_context=None) -> bool:
         """检查此机台是否具备生产指定订单的能力（硬拦截）"""
-        # 洁净度级联：Class_10K 订单不能上 Class_100K 机台
-        if order.cleanroom_req == "Class_10K" and self.cleanroom_level == "Class_100K":
-            return False
-        # 幅宽能力边界
-        if order.target_width < self.min_width or order.target_width > self.max_width:
-            return False
-        # 厚度能力边界
-        if order.target_thickness < self.min_thickness or order.target_thickness > self.max_thickness:
-            return False
-        # 配方层数不能超过机台层数
-        if len(order.recipe_materials) > self.layer_structure:
-            return False
-        return True
+        from src.diagnostics import evaluate_machine_fit
 
-    def calculate_duration(self, order: ProductionOrderModel) -> int:
+        return evaluate_machine_fit(order, self, domain_context=domain_context).eligible
+
+    def calculate_duration(
+        self,
+        order: ProductionOrderModel,
+        domain_context=None,
+    ) -> int:
         """计算订单在此机台上的生产耗时（分钟），向上进位整算"""
-        # 无损除法向上进位：(A * 60 + B - 1) // B
-        return (order.total_quantity_kg * 60 + self.hourly_output_kg - 1) // self.hourly_output_kg
+        from src.solver_domain import resolve_duration_rate_kg_h
+
+        rate, _source = resolve_duration_rate_kg_h(self, order, domain_context)
+        if rate is None or rate <= 0:
+            return 0
+        return (order.total_quantity_kg * 60 + int(rate) - 1) // int(rate)

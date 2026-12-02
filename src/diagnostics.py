@@ -7,6 +7,13 @@ import re
 from typing import Any, Dict, Iterable, List, Optional
 
 from src.models import BlownFilmMachineModel, ProductionOrderModel
+from src.solver_domain import (
+    SchedulingDomainContext,
+    machine_supports_polymer,
+    machine_supports_process_route,
+    order_grade_qualification_issues,
+    order_process_route,
+)
 
 
 SEVERITIES = {"critical", "warning", "info"}
@@ -117,10 +124,78 @@ def diagnostic_id(
 def evaluate_machine_fit(
     order: ProductionOrderModel,
     machine: BlownFilmMachineModel,
+    domain_context: Optional[SchedulingDomainContext] = None,
 ) -> MachineFitResult:
     """Return hard eligibility blockers for an order-machine pair."""
 
     issues: List[MachineFitIssue] = []
+
+    for qual_code in order_grade_qualification_issues(order, domain_context):
+        issues.append(MachineFitIssue(
+            code=f"eligibility.{qual_code}",
+            root_cause=(
+                f"订单 {order.order_id} 配方原料资质不满足商业医疗订单要求（{qual_code}）。"
+            ),
+            evidence=[DiagnosticEvidence("qualification_code", qual_code, entity_id=order.order_id)],
+        ))
+        break
+
+    process_route = order_process_route(order, domain_context)
+    if process_route:
+        if not machine_supports_process_route(machine, process_route):
+            if machine.capability_data_loaded or machine.process_route or machine.process_routes_eligible:
+                issues.append(MachineFitIssue(
+                    code="eligibility.process_route_mismatch",
+                    root_cause=(
+                        f"{machine.machine_id} 不支持工艺路线 {process_route}，"
+                        f"订单 {order.order_id} 无法在该机排产。"
+                    ),
+                    evidence=[
+                        DiagnosticEvidence("process_route", process_route, entity_id=order.order_id),
+                        DiagnosticEvidence("machine_process_route", machine.process_route, entity_id=machine.machine_id),
+                    ],
+                ))
+            elif domain_context and domain_context.medical_capability_strict and order.cleanroom_req == "Class_10K":
+                issues.append(MachineFitIssue(
+                    code="eligibility.capability_data_missing",
+                    root_cause=(
+                        f"{machine.machine_id} 缺少工艺路线能力数据，"
+                        f"医疗订单 {order.order_id} 不能默认放行。"
+                    ),
+                    evidence=[
+                        DiagnosticEvidence("process_route", process_route, entity_id=order.order_id),
+                        DiagnosticEvidence("machine_id", machine.machine_id),
+                    ],
+                ))
+
+    if order.corona_req and not machine.corona_capable:
+        issues.append(MachineFitIssue(
+            code="eligibility.corona_required",
+            root_cause=(
+                f"订单 {order.order_id} 需要电晕处理，"
+                f"{machine.machine_id} 不具备电晕能力。"
+            ),
+            evidence=[
+                DiagnosticEvidence("corona_req", True, entity_id=order.order_id),
+                DiagnosticEvidence("corona_capable", machine.corona_capable, entity_id=machine.machine_id),
+            ],
+        ))
+
+    if domain_context and domain_context.polymer_family_by_grade and machine.capability_data_loaded:
+        for grade in order.recipe_materials:
+            family = domain_context.polymer_family_by_grade.get(grade)
+            if family and not machine_supports_polymer(machine, family):
+                issues.append(MachineFitIssue(
+                    code="eligibility.polymer_family_mismatch",
+                    root_cause=(
+                        f"{machine.machine_id} 不支持材料族 {family}（牌号 {grade}）。"
+                    ),
+                    evidence=[
+                        DiagnosticEvidence("material_grade", grade, entity_id=order.order_id),
+                        DiagnosticEvidence("polymer_family", family),
+                    ],
+                ))
+                break
 
     if order.cleanroom_req == "Class_10K" and machine.cleanroom_level == "Class_100K":
         issues.append(MachineFitIssue(
@@ -491,12 +566,44 @@ def build_machine_diagnostics(
     return diagnostics
 
 
+def build_material_shortage_diagnostics(shortages: Iterable[Any]) -> List[Diagnostic]:
+    diagnostics: List[Diagnostic] = []
+    for row in shortages or []:
+        order_id = getattr(row, "order_id", None) or (row.get("order_id") if isinstance(row, dict) else None)
+        grade = getattr(row, "material_grade", None) or (row.get("material_grade") if isinstance(row, dict) else None)
+        required = getattr(row, "required_kg", None) or (row.get("required_kg") if isinstance(row, dict) else None)
+        available = getattr(row, "available_kg", None) or (row.get("available_kg") if isinstance(row, dict) else None)
+        if not order_id or not grade:
+            continue
+        diagnostics.append(Diagnostic(
+            entity_type="order",
+            entity_id=str(order_id),
+            severity="critical",
+            category="material",
+            code="material_shortage",
+            confidence="proven",
+            root_cause=(
+                f"订单 {order_id} 牌号 {grade} 需求 {required}kg，"
+                f"已放行库存仅 {available}kg。"
+            ),
+            level="publish_blocker",
+            evidence=[
+                DiagnosticEvidence("material_grade", grade, entity_id=order_id),
+                DiagnosticEvidence("required_kg", required, "kg", entity_id=order_id),
+                DiagnosticEvidence("available_kg", available, "kg", entity_id=order_id),
+            ],
+        ))
+    return diagnostics
+
+
 def build_result_diagnostics(
     result: Any,
     orders: Iterable[ProductionOrderModel],
     machines: Iterable[BlownFilmMachineModel],
+    material_shortages: Optional[Iterable[Any]] = None,
 ) -> List[Diagnostic]:
     diagnostics: List[Diagnostic] = []
+    diagnostics.extend(build_material_shortage_diagnostics(material_shortages or []))
 
     for task in result.tasks:
         late_diag = build_lateness_diagnostic(task)
