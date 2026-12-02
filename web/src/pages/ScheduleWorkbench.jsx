@@ -21,6 +21,11 @@ import {
 } from '../api/client';
 import { Link } from 'react-router-dom';
 import {
+  plannerGateBlockerRows,
+  plannerLearnedRatesNote,
+  plannerStabilityDeviationRows,
+} from './dashboardViewModel';
+import {
   adjustmentImpactSummaryCards,
   adjustmentReasonSummaryRows,
   adjustmentReviewReasonRows,
@@ -46,6 +51,7 @@ import {
   screeningPoolCounts,
   lockedTaskSummaryCards,
   solverEvidenceCards,
+  plannerClosedLoopSummary,
   solverQualitySummary,
   validationDisplayCounts,
   validationDisplayMeta,
@@ -706,6 +712,22 @@ export default function ScheduleWorkbench() {
   );
   const solverEvidence = useMemo(
     () => solverEvidenceCards(activePlan),
+    [activePlan],
+  );
+  const plannerClosedLoop = useMemo(
+    () => plannerClosedLoopSummary(activePlan),
+    [activePlan],
+  );
+  const plannerGateRows = useMemo(
+    () => plannerGateBlockerRows(activePlan?.planner_insights || {}),
+    [activePlan],
+  );
+  const plannerStabilityRows = useMemo(
+    () => plannerStabilityDeviationRows(activePlan?.planner_insights || {}),
+    [activePlan],
+  );
+  const plannerLearnedNote = useMemo(
+    () => plannerLearnedRatesNote(activePlan?.planner_insights || {}),
     [activePlan],
   );
   const lockedTaskCards = useMemo(
@@ -2030,6 +2052,61 @@ export default function ScheduleWorkbench() {
                   <small>{card.detail}</small>
                 </div>
               ))}
+            </div>
+          )}
+
+          {activePlan && (plannerGateRows.length > 0 || plannerStabilityRows.length > 0 || plannerClosedLoop.rollingEnabled) && (
+            <div className="workbench-planner-closed-loop card planner-closed-loop-panel" data-testid="workbench-planner-closed-loop">
+              <h4>领域门禁与稳定性</h4>
+              <div className="workbench-validation-summary">
+                <span>门禁阻断 {plannerClosedLoop.gateBlockerCount}</span>
+                <span>发布阻断 {plannerClosedLoop.publishBlockerCount}</span>
+                <span>稳定性偏移 {plannerClosedLoop.stabilityDeviationCount}</span>
+                <span>稳定性成本 {plannerClosedLoop.stabilityTotal}</span>
+              </div>
+              <p className="workbench-context-note" data-testid="workbench-learned-rates-note">
+                学习速率采纳 {plannerLearnedNote.adoptEnabled ? '已开启' : '默认关闭'} · {plannerLearnedNote.apiPath}
+              </p>
+              {plannerGateRows.length > 0 && (
+                <div className="planner-table-wrap">
+                  <strong>领域门禁阻断</strong>
+                  <table className="planner-insights-table">
+                    <thead>
+                      <tr><th>订单</th><th>原因</th><th>说明</th></tr>
+                    </thead>
+                    <tbody>
+                      {plannerGateRows.slice(0, 12).map(row => (
+                        <tr key={row.key}>
+                          <td>{row.orderId}</td>
+                          <td>{row.codeLabel}</td>
+                          <td>{row.rootCause}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {plannerStabilityRows.length > 0 && (
+                <div className="planner-table-wrap" data-testid="workbench-stability-deviations">
+                  <strong>参考排程偏移</strong>
+                  <table className="planner-insights-table">
+                    <thead>
+                      <tr><th>订单</th><th>原机台</th><th>现机台</th><th>开工偏移(分)</th><th>成本</th></tr>
+                    </thead>
+                    <tbody>
+                      {plannerStabilityRows.map(row => (
+                        <tr key={row.key}>
+                          <td>{row.orderId}</td>
+                          <td>{row.fromMachineId || '-'}</td>
+                          <td>{row.toMachineId || '-'}</td>
+                          <td>{row.startShiftMins}</td>
+                          <td>{row.cost}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 

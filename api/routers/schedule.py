@@ -34,6 +34,7 @@ from src.diagnostics import (
     parse_infeasible_log_diagnostics,
 )
 from src.order_screening import DEFAULT_SCREENING_POLICY, build_screening_snapshot, screen_orders
+from src.planner_read_model import build_planner_insights, stability_metrics_from_solver_metrics
 from src.models import ProductionOrderModel
 from src.scheduler import AdvancedMedicalAPS, ScheduledTask, SetupCalculator
 from src.snapshotting import (
@@ -4280,7 +4281,14 @@ def get_schedule_diagnostics(
         )
         row = cur.fetchone()
         if not row:
-            return {"run_id": None, "diagnostics": [], "counts": _diagnostic_counts([])}
+            empty_insights = build_planner_insights(diagnostics=[])
+            return {
+                "run_id": None,
+                "diagnostics": [],
+                "counts": _diagnostic_counts([]),
+                "stability_metrics": {},
+                "planner_insights": empty_insights,
+            }
         run_id = row["run_id"]
 
     persisted = _load_persisted_diagnostics(cur, run_id)
@@ -4300,10 +4308,22 @@ def get_schedule_diagnostics(
         item.get("category") or "",
         item.get("entity_id") or "",
     ))
+    cur.execute("SELECT solver_params FROM schedule_runs WHERE run_id=%s", (run_id,))
+    params_row = cur.fetchone()
+    params = _normalize_solver_params(params_row["solver_params"] if params_row else None)
+    settings = _get_schedule_settings(db)
+    planner_insights = build_planner_insights(
+        diagnostics=diagnostics,
+        preplan_screening=params.get("preplan_screening"),
+        solver_metrics=params.get("solver_metrics"),
+        rolling_stability_policy=_rolling_stability_policy(settings),
+    )
     return {
         "run_id": run_id,
         "diagnostics": diagnostics,
         "counts": _diagnostic_counts(diagnostics),
+        "stability_metrics": stability_metrics_from_solver_metrics(params.get("solver_metrics")),
+        "planner_insights": planner_insights,
     }
 
 
@@ -4736,8 +4756,16 @@ def get_preplan(run_id: int, db=Depends(get_db), _=Depends(get_current_user)):
     validation = _load_preplan_validation(db, run_id)
     diagnostics = _load_persisted_diagnostics(cur, run_id)
     order_buckets = _load_preplan_order_context(cur, run, tasks, diagnostics)
+    run_dict = _run_row_to_dict(run)
+    settings = _get_schedule_settings(db)
+    planner_insights = build_planner_insights(
+        diagnostics=diagnostics,
+        preplan_screening=run_dict.get("preplan_screening"),
+        solver_metrics=run_dict.get("solver_metrics"),
+        rolling_stability_policy=_rolling_stability_policy(settings),
+    )
     return {
-        "run": _run_row_to_dict(run),
+        "run": run_dict,
         "tasks": tasks,
         "validation": validation,
         "adjustments": adjustments,
@@ -4746,6 +4774,8 @@ def get_preplan(run_id: int, db=Depends(get_db), _=Depends(get_current_user)):
         "adjustment_reason_summary": _adjustment_reason_summary(adjustments),
         "latest_publish_audit": latest_publish_audit,
         "diagnostics": diagnostics,
+        "stability_metrics": stability_metrics_from_solver_metrics(run_dict.get("solver_metrics")),
+        "planner_insights": planner_insights,
         **order_buckets,
     }
 

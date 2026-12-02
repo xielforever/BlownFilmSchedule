@@ -302,6 +302,20 @@ function formatGap(value) {
   return formatPercent(value);
 }
 
+export function plannerClosedLoopSummary(activePlan) {
+  const insights = activePlan?.planner_insights || {};
+  const stability = insights.stability_metrics || activePlan?.stability_metrics || {};
+  const rolling = insights.rolling_stability || activePlan?.run?.policy_snapshot?.rolling_stability || {};
+  return {
+    gateBlockerCount: (insights.gate_blockers || []).length,
+    publishBlockerCount: (insights.publish_blockers || []).length,
+    stabilityDeviationCount: (insights.stability_deviations || []).length,
+    stabilityTotal: Number(stability.total || 0),
+    rollingEnabled: Boolean(rolling.enabled),
+    learnedAdoptEnabled: Boolean((insights.learned_rates || {}).adopt_enabled),
+  };
+}
+
 export function solverEvidenceCards(activePlan) {
   const run = activePlan?.run || {};
   const modelSize = run.solver_metrics?.model_size || {};

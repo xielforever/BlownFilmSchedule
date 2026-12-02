@@ -2,7 +2,15 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import * as echarts from 'echarts';
 import { getDashboard, getGantt, getScheduleDiagnostics, getScheduleStatus } from '../api/client';
-import { dashboardDeferredReasonCards, dashboardOrderBucketCards } from './dashboardViewModel';
+import {
+  dashboardDeferredReasonCards,
+  dashboardOrderBucketCards,
+  plannerGateBlockerRows,
+  plannerLearnedRatesNote,
+  plannerPublishBlockerRows,
+  plannerStabilityDeviationRows,
+  plannerStabilityMetricsSummary,
+} from './dashboardViewModel';
 
 const ORDER_CLASS_COLORS = {
   URGENT: '#ef4444',
@@ -534,6 +542,100 @@ function DiagnosticList({ diagnostics, limit = 5 }) {
   );
 }
 
+function PlannerClosedLoopPanel({ insights }) {
+  const gateRows = useMemo(() => plannerGateBlockerRows(insights), [insights]);
+  const publishRows = useMemo(() => plannerPublishBlockerRows(insights), [insights]);
+  const stabilityRows = useMemo(() => plannerStabilityDeviationRows(insights), [insights]);
+  const learnedNote = useMemo(() => plannerLearnedRatesNote(insights), [insights]);
+  const stabilitySummary = useMemo(() => plannerStabilityMetricsSummary(insights), [insights]);
+
+  if (!gateRows.length && !publishRows.length && !stabilityRows.length && !stabilitySummary.enabled) {
+    return null;
+  }
+
+  return (
+    <div className="card planner-closed-loop-panel" data-testid="dashboard-planner-closed-loop">
+      <div className="root-cause-head">
+        <div>
+          <h3>计划员闭环 — 门禁与稳定性</h3>
+          <p>展示领域硬门禁阻断、发布阻断与相对参考排程的稳定性偏移。</p>
+        </div>
+        <div className="root-cause-counts">
+          <span>门禁阻断 {gateRows.length}</span>
+          <span>发布阻断 {publishRows.length}</span>
+          <span>稳定性偏移 {stabilityRows.length}</span>
+          {stabilitySummary.enabled && <span>稳定性成本 {stabilitySummary.total}</span>}
+        </div>
+      </div>
+      <p className="workbench-context-note" data-testid="dashboard-learned-rates-note">
+        学习速率：采纳 {learnedNote.adoptEnabled ? '已开启' : '默认关闭'} · 录入 API {learnedNote.apiPath} · {learnedNote.note}
+      </p>
+      {gateRows.length > 0 && (
+        <div className="planner-table-wrap">
+          <h4>领域门禁阻断</h4>
+          <table className="planner-insights-table">
+            <thead>
+              <tr>
+                <th>订单</th>
+                <th>原因码</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              {gateRows.slice(0, 10).map(row => (
+                <tr key={row.key}>
+                  <td><Link to={`/config?tab=orders&order=${encodeURIComponent(row.orderId)}`}>{row.orderId}</Link></td>
+                  <td>{row.codeLabel}</td>
+                  <td>{row.rootCause}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {stabilityRows.length > 0 && (
+        <div className="planner-table-wrap" data-testid="dashboard-stability-deviations">
+          <h4>参考排程偏移 (stability.reference_deviation)</h4>
+          <table className="planner-insights-table">
+            <thead>
+              <tr>
+                <th>订单</th>
+                <th>原机台</th>
+                <th>现机台</th>
+                <th>开工偏移(分)</th>
+                <th>成本</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stabilityRows.map(row => (
+                <tr key={row.key}>
+                  <td>{row.orderId}</td>
+                  <td>{row.fromMachineId || '-'}</td>
+                  <td>{row.toMachineId || '-'}</td>
+                  <td>{row.startShiftMins}</td>
+                  <td>{row.cost}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {publishRows.length > 0 && (
+        <div className="planner-table-wrap">
+          <h4>发布阻断</h4>
+          <DiagnosticList diagnostics={publishRows.map(row => ({
+            id: row.key,
+            entity_id: row.orderId,
+            code: row.code,
+            root_cause: row.rootCause,
+            severity: row.level === 'publish_blocker' ? 'critical' : 'warning',
+          }))} limit={6} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RootCausePanel({ diagnostics }) {
   const orderDiagnostics = useMemo(
     () => (diagnostics || []).filter(isOrderActionDiagnostic),
@@ -749,6 +851,7 @@ export default function Dashboard() {
   const maintenanceCount = ganttData?.maintenance?.length || 0;
   const orderBucketCards = dashboardOrderBucketCards(summary);
   const deferredReasonCards = dashboardDeferredReasonCards(summary.deferred_reason_counts);
+  const plannerInsights = summary.planner_insights || {};
   const bucketToneColors = {
     danger: '#ef4444',
     warning: '#f97316',
@@ -764,6 +867,7 @@ export default function Dashboard() {
       </div>
 
       <ScheduleJobPanel job={scheduleStatus} error={scheduleError} activeRun={summary} />
+      <PlannerClosedLoopPanel insights={plannerInsights} />
       <RootCausePanel diagnostics={visibleDiagnostics} />
 
       <div className="kpi-grid">

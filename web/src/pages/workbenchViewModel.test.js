@@ -22,6 +22,7 @@ import {
   adjustmentReviewReasonRows,
   lockedTaskSummaryCards,
   solverEvidenceCards,
+  plannerClosedLoopSummary,
   solverQualitySummary,
   deriveWorkflowStep,
   isDraftStale,
@@ -647,4 +648,22 @@ test('screeningOverrideDraftRisk labels applied overrides for draft review', () 
     '筛选豁免排入：物料替代方案已确认',
   );
   assert.equal(screeningOverrideDraftRisk({}), '');
+});
+
+test('plannerClosedLoopSummary reads planner_insights on preplan payload', () => {
+  const summary = plannerClosedLoopSummary({
+    planner_insights: {
+      gate_blockers: [{ order_id: 'ORD-1', code: 'missing_recipe' }],
+      publish_blockers: [],
+      stability_deviations: [{ order_id: 'ORD-2' }],
+      stability_metrics: { total: 42 },
+      rolling_stability: { enabled: true },
+      learned_rates: { adopt_enabled: false },
+    },
+  });
+  assert.equal(summary.gateBlockerCount, 1);
+  assert.equal(summary.stabilityDeviationCount, 1);
+  assert.equal(summary.stabilityTotal, 42);
+  assert.equal(summary.learnedAdoptEnabled, false);
+  assert.equal(summary.rollingEnabled, true);
 });
