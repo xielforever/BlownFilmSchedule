@@ -936,18 +936,25 @@ def _policy_snapshot_validation_item(saved: dict | None, current: dict | None) -
     return _validation_item("error", "policy_snapshot_stale", message)
 
 
-def _continuous_run_policy(settings: dict, setup_mgr) -> dict[str, Any]:
+def _continuous_run_policy(
+    settings: dict,
+    setup_mgr,
+    plant_rule_provenance: dict | None = None,
+) -> dict[str, Any]:
+    from src.plant_rule_provenance import enrich_continuous_run_policy
+
     settings_cleaning_mins = settings.get("mandatory_cleaning_duration_minutes")
     setup_cleaning_mins = getattr(setup_mgr, "continuous_run_cleaning_time", 0)
     if setup_cleaning_mins and (settings_cleaning_mins is None or settings_cleaning_mins == 90):
         cleaning_mins = setup_cleaning_mins
     else:
         cleaning_mins = settings_cleaning_mins if settings_cleaning_mins is not None else 90
-    return {
+    base = {
         "limit_mins": int(settings.get("continuous_run_limit_mins") or CONTINUOUS_RUN_LIMIT_MINUTES),
         "cleaning_mins": int(cleaning_mins),
         "enforcement_mode": str(settings.get("continuous_run_enforcement_mode") or "publish_blocker"),
     }
+    return enrich_continuous_run_policy(base, plant_rule_provenance)
 
 
 def _order_screening_policy(settings: dict) -> dict[str, Any]:
@@ -1146,7 +1153,11 @@ def _load_order_what_if_context(db, order_id: str) -> dict[str, Any]:
     }
 
 
-def _build_scheduler(setup_mgr, settings: dict) -> AdvancedMedicalAPS:
+def _build_scheduler(
+    setup_mgr,
+    settings: dict,
+    plant_rule_provenance: dict | None = None,
+) -> AdvancedMedicalAPS:
     tardiness_weights = {
         "vip_urgent": int(settings.get("tardiness_weight_vip_urgent", 100)),
         "high": int(settings.get("tardiness_weight_high", 50)),
@@ -1161,7 +1172,7 @@ def _build_scheduler(setup_mgr, settings: dict) -> AdvancedMedicalAPS:
     }
     return AdvancedMedicalAPS(
         setup_mgr,
-        continuous_run_policy=_continuous_run_policy(settings, setup_mgr),
+        continuous_run_policy=_continuous_run_policy(settings, setup_mgr, plant_rule_provenance),
         solver_quality_policy={
             "phase2_feasible_tardiness_tolerance_mins": int(
                 settings.get("phase2_feasible_tardiness_tolerance_mins") or 0
@@ -4478,7 +4489,13 @@ def create_preplan(
         )
         override_audits = _load_latest_formal_screening_overrides(cur, order_ids)
         _raise_for_blocked_preplan_orders(screening, override_audits)
-        aps = _build_scheduler(setup_mgr, settings)
+        provenance = getattr(manager, "wave2_plant_rule_provenance", None)
+        policy_snapshot["continuous_run"] = _continuous_run_policy(
+            settings,
+            setup_mgr,
+            provenance,
+        )
+        aps = _build_scheduler(setup_mgr, settings, provenance)
         locked_tasks = _load_preplan_locked_tasks(cur, orders, machines)
         result = aps.run(orders, machines, locked_tasks=locked_tasks)
         run_id = manager.save_schedule_result(

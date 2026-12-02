@@ -261,6 +261,9 @@ class TestSchedulePolicySettings(unittest.TestCase):
         self.assertEqual(policy["limit_mins"], 240)
         self.assertEqual(policy["cleaning_mins"], 45)
         self.assertEqual(policy["enforcement_mode"], "hard")
+        limit_meta = policy["provenance"]["continuous_run_limit_mins"]
+        self.assertFalse(limit_meta["regulatory_claim"])
+        self.assertIn(limit_meta["source_type"], {"SIMULATED", "PLANT_SOP"})
 
     def test_order_screening_policy_uses_settings_for_preplan_admission(self):
         policy = schedule_router._order_screening_policy({
@@ -333,13 +336,24 @@ class TestSchedulePolicySettings(unittest.TestCase):
                 },
             )
 
-        aps_cls.assert_called_once_with(
+        aps_cls.assert_called_once()
+        call_kwargs = aps_cls.call_args.kwargs
+        self.assertIs(aps_cls.call_args.args[0], setup_mgr)
+        continuous_policy = call_kwargs["continuous_run_policy"]
+        self.assertEqual(continuous_policy["limit_mins"], 180)
+        self.assertEqual(continuous_policy["cleaning_mins"], 55)
+        self.assertEqual(continuous_policy["enforcement_mode"], "publish_blocker")
+        self.assertFalse(
+            continuous_policy["provenance"]["continuous_run_limit_mins"]["regulatory_claim"]
+        )
+        self.assertIn(
+            continuous_policy["provenance"]["continuous_run_limit_mins"]["source_type"],
+            {"SIMULATED", "PLANT_SOP"},
+        )
+
+        aps_cls.assert_called_with(
             setup_mgr,
-            continuous_run_policy={
-                "limit_mins": 180,
-                "cleaning_mins": 55,
-                "enforcement_mode": "publish_blocker",
-            },
+            continuous_run_policy=continuous_policy,
             solver_quality_policy={
                 "phase2_feasible_tardiness_tolerance_mins": 20,
                 "phase1_tardiness_weight": 10000,

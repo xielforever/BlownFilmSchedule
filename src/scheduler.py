@@ -381,11 +381,15 @@ class AdvancedMedicalAPS:
         mode = str(policy.get("enforcement_mode") or "publish_blocker")
         if mode not in {"hard", "publish_blocker", "experimental_disabled"}:
             mode = "publish_blocker"
-        return {
+        normalized = {
             "limit_mins": max(1, int(policy.get("limit_mins") or CONTINUOUS_RUN_LIMIT_MINUTES)),
             "cleaning_mins": max(0, int(policy.get("cleaning_mins") or MANDATORY_CLEANING_DURATION_MINUTES)),
             "enforcement_mode": mode,
         }
+        provenance = policy.get("provenance")
+        if isinstance(provenance, dict) and provenance:
+            normalized["provenance"] = provenance
+        return normalized
 
     @staticmethod
     def _normalize_solver_quality_policy(policy: Optional[Dict]) -> Dict:

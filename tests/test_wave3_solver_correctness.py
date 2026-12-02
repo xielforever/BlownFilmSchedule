@@ -1,5 +1,7 @@
 """Wave 3 deterministic domain scenarios (audit §10 subset)."""
 
+import inspect
+
 import api.routers.schedule as schedule_router
 from src.data_ingestion import BlownFilmDataIngestionPipeline
 from src.diagnostics import evaluate_machine_fit
@@ -331,10 +333,9 @@ def test_order_snapshot_stale_when_corona_or_recipe_changes():
 
 
 def test_qc_hold_inventory_excluded_from_domain_loader_sql_contract():
-    from src.database import DatabaseManager
-    import inspect
+    from src.scheduling_domain_loader import load_scheduling_domain_context
 
-    source = inspect.getsource(DatabaseManager._load_scheduling_domain_context)
+    source = inspect.getsource(load_scheduling_domain_context)
     assert "status = 'RELEASED'" in source
 
 
@@ -392,3 +393,96 @@ def test_locked_running_task_blocks_other_orders_on_machine():
     for task in result.tasks:
         overlaps = task.start_mins < locked_task.end_mins and task.end_mins > locked_task.start_mins
         assert not overlaps
+
+
+def test_material_arrival_during_horizon_delays_earliest_start():
+    mgr = SetupMatricesManager.empty_rules()
+    aps = AdvancedMedicalAPS(mgr)
+    order = _order(
+        material_available_mins=480,
+        due_date_mins=10_000,
+        total_quantity_kg=60,
+        recipe_version_id="RV-A",
+    )
+    machine = _machine(
+        hourly_output_kg=60,
+        recipe_standard_rates_kg_h={"RV-A": 60.0},
+    )
+    result = aps.run([order], [machine])
+    assert result.status in {"OPTIMAL", "FEASIBLE"}
+    assert result.tasks[0].start_mins >= 480
+
+
+def test_qc_hold_inventory_not_counted_as_released():
+    context = SchedulingDomainContext(
+        released_inventory_kg={"G1": 0.0},
+        grade_qualification={"G1": "APPROVED"},
+    )
+    order = _order(
+        order_id="QC",
+        recipe_materials=["G1"],
+        total_quantity_kg=500,
+        recipe_layers=[RecipeLayer(1, "A", "G1", 100.0)],
+    )
+    shortages = apply_material_reservations([order], context)
+    assert shortages
+    screened = screen_orders(
+        [order],
+        [_machine()],
+        domain_context=context,
+        material_shortage_order_ids={order.order_id},
+    )
+    assert screened["items"][0]["code"] == "material_shortage"
+
+
+def test_p0_09_continuous_run_policy_provenance_defaults_simulated():
+    from types import SimpleNamespace
+
+    from src.plant_rule_provenance import (
+        ALLOWED_NON_REGULATORY_SOURCE_TYPES,
+        enrich_continuous_run_policy,
+        plant_policy_language_violations,
+        read_repo_text,
+    )
+
+    policy = schedule_router._continuous_run_policy(
+        {"continuous_run_limit_mins": 4320, "continuous_run_enforcement_mode": "publish_blocker"},
+        SimpleNamespace(continuous_run_cleaning_time=90),
+        None,
+    )
+    limit_meta = policy["provenance"]["continuous_run_limit_mins"]
+    weekly_meta = policy["provenance"]["weekly_disinfection"]
+    assert limit_meta["regulatory_claim"] is False
+    assert weekly_meta["regulatory_claim"] is False
+    assert limit_meta["source_type"] in ALLOWED_NON_REGULATORY_SOURCE_TYPES
+    assert weekly_meta["source_type"] in ALLOWED_NON_REGULATORY_SOURCE_TYPES
+
+    seeded = enrich_continuous_run_policy(
+        {},
+        {
+            "continuous_run_limit_mins": {
+                "source_type": "PLANT_SOP",
+                "regulatory_claim": False,
+                "source_id": "SRC-RULE-CONTINUOUS-RUN",
+                "source_revision": "W2-SEED-001",
+            }
+        },
+    )
+    assert seeded["provenance"]["continuous_run_limit_mins"]["source_type"] == "PLANT_SOP"
+    assert seeded["provenance"]["continuous_run_limit_mins"]["regulatory_claim"] is False
+
+    builder_src = inspect.getsource(schedule_router._continuous_run_policy)
+    config_text = read_repo_text("src/config.py")
+    violations = plant_policy_language_violations(config_text, builder_src)
+    assert "法规合规" not in violations
+
+
+def test_orders_screening_endpoint_wires_domain_gates():
+    import inspect
+
+    from api.routers import orders as orders_router
+
+    source = inspect.getsource(orders_router._run_order_screening)
+    assert "load_scheduling_domain_context" in source
+    assert "material_shortage_order_ids=material_shortage_order_ids" in source
+    assert "domain_context=domain_context" in source

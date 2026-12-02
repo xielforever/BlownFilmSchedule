@@ -657,6 +657,25 @@ def _screening_machine_from_row(row) -> BlownFilmMachineModel:
     )
 
 
+def _load_screening_solver_policy(cur) -> dict[str, Any]:
+    try:
+        cur.execute("""
+            SELECT legacy_hourly_rate_allowed,
+                medical_capability_strict,
+                material_constraint_enabled
+            FROM schedule_settings
+            WHERE id=TRUE
+        """)
+        row = cur.fetchone() or {}
+    except Exception:
+        row = {}
+    return {
+        "legacy_hourly_rate_allowed": bool(row.get("legacy_hourly_rate_allowed", False)),
+        "medical_capability_strict": bool(row.get("medical_capability_strict", True)),
+        "material_constraint_enabled": bool(row.get("material_constraint_enabled", True)),
+    }
+
+
 def _load_order_screening_policy(cur) -> dict[str, Any]:
     try:
         cur.execute("""
@@ -753,6 +772,16 @@ def _run_order_screening(db, *, order_ids: list[str] | None, scope: str):
     """)
     machines = [_screening_machine_from_row(row) for row in cur.fetchall()]
     orders = [_screening_order_from_row(row) for row in order_rows]
+    solver_policy = _load_screening_solver_policy(cur)
+    from src.scheduling_domain_loader import load_scheduling_domain_context
+    from src.solver_domain import apply_material_reservations
+
+    domain_context = load_scheduling_domain_context(cur, solver_policy)
+    material_shortage_order_ids = None
+    if solver_policy.get("material_constraint_enabled", True):
+        diagnostics = apply_material_reservations(orders, domain_context)
+        shortage_ids = {row.order_id for row in diagnostics if getattr(row, "order_id", None)}
+        material_shortage_order_ids = shortage_ids or None
     result = screen_orders(
         orders,
         machines,
@@ -760,6 +789,8 @@ def _run_order_screening(db, *, order_ids: list[str] | None, scope: str):
         product_exists_by_order_id={row["order_id"]: bool(row.get("product_exists")) for row in order_rows},
         scope=scope,
         screening_policy=screening_policy,
+        domain_context=domain_context,
+        material_shortage_order_ids=material_shortage_order_ids,
     )
     result["policy_version"] = int(screening_policy.get("policy_version") or 1)
     result.setdefault("summary", {})["policy_version"] = result["policy_version"]
