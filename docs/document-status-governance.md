@@ -49,9 +49,11 @@ The register is intentionally separate from each plan. Individual plans can keep
 | docs/workbench-p1-p2-todo-validation-plan.md | verified | final verification section lists pytest, lint, build, e2e, and browser smoke |
 | docs/workbench-wizard-flow-goal-plan.md | verified | document status says implementation completed and regression verified |
 | docs/workbench-worker-qa-hardening-goal-plan.md | verified | completion evidence section lists backend/UI fixes, pytest, lint, build, e2e, browser checks, and lock-wait check |
-| docs/wave2-schema-design.md | active | R201/R202 tranche implemented per `docs/plans/2026-12-02-wave2-r201-r202-plan.md`; migration `002_wave2_r201_r202.sql` |
-| docs/plans/2026-12-02-wave2-r201-r202-plan.md | active | branch `wave2/r201-r202-schema-adapters`; pytest wave2 + ingestion + snapshotting |
-| docs/plans/2026-12-02-wave2-r201-r202-implementation.md | active | execution checklist for issues #19 / #3 |
+| docs/wave2-schema-design.md | active | R201–R208 tranche: migrations `002_wave2_r201_r202.sql`, `003_wave2_r203_r208.sql` |
+| docs/plans/2026-12-02-wave2-r201-r202-plan.md | verified | merged PR #20; pytest wave2 + ingestion + snapshotting |
+| docs/plans/2026-12-02-wave2-r201-r202-implementation.md | verified | issues #19 / #3 closed via PR #20 |
+| docs/plans/2026-12-02-wave2-r203-r208-plan.md | active | branch `wave2/r203-r208-schema`; issues #4–#9 |
+| docs/plans/2026-12-02-wave2-r203-r208-implementation.md | active | R203–R208 execution checklist |
 
 ## Execution Plans (`docs/plans/`)
 

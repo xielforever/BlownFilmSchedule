@@ -35,12 +35,13 @@ from src.snapshotting import (
 logger = logging.getLogger(__name__)
 
 DDL_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "init_schema.sql")
-WAVE2_MIGRATION_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(__file__)),
-    "db",
-    "migrations",
-    "002_wave2_r201_r202.sql",
+_MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "migrations")
+WAVE2_MIGRATION_PATHS = (
+    os.path.join(_MIGRATIONS_DIR, "002_wave2_r201_r202.sql"),
+    os.path.join(_MIGRATIONS_DIR, "003_wave2_r203_r208.sql"),
 )
+# Back-compat for tests referencing single migration path
+WAVE2_MIGRATION_PATH = WAVE2_MIGRATION_PATHS[0]
 
 
 def default_material_category_for_grade(material_grade: str, *, is_special: bool) -> str:
@@ -70,6 +71,19 @@ def _process_snapshot_sql(cur) -> str:
         FROM recipes
         ORDER BY product_type, layer
     """
+
+
+def _table_exists(cur, table_name: str) -> bool:
+    cur.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_name = %s
+        )
+    """, (table_name,))
+    row = cur.fetchone()
+    if isinstance(row, dict):
+        return bool(row.get("exists"))
+    return bool(row[0] if row else False)
 
 
 def _wave2_recipes_available(cur) -> bool:
@@ -335,6 +349,10 @@ class DatabaseManager:
     def __init__(self, config: dict = None):
         self.config = config or DATABASE_CONFIG
         self.conn = None
+        self.wave2_cleaning_clearance_matrix: Dict[Tuple[str, str], int] = {}
+        self.wave2_plant_rule_provenance: Dict[str, dict] = {}
+        self.wave2_snapshot_field_registry: List[dict] = []
+        self.wave2_material_reservations: List[dict] = []
 
     def connect(self):
         """建立数据库连接"""
@@ -372,16 +390,20 @@ class DatabaseManager:
         logger.info("数据库 Schema 初始化完成（15 张表）")
 
     def ensure_wave2_schema(self) -> None:
-        """Apply Wave 2 additive migration (R201/R202) when present."""
-        if not os.path.isfile(WAVE2_MIGRATION_PATH):
-            logger.warning("Wave 2 migration file missing: %s", WAVE2_MIGRATION_PATH)
-            return
-        with open(WAVE2_MIGRATION_PATH, "r", encoding="utf-8") as f:
-            sql = f.read()
+        """Apply Wave 2 additive migrations (R201–R208) when present."""
+        applied = []
         with self.conn.cursor() as cur:
-            cur.execute(sql)
-        self.conn.commit()
-        logger.info("Wave 2 schema migration applied (002_wave2_r201_r202)")
+            for path in WAVE2_MIGRATION_PATHS:
+                if not os.path.isfile(path):
+                    logger.warning("Wave 2 migration file missing: %s", path)
+                    continue
+                with open(path, "r", encoding="utf-8") as f:
+                    sql = f.read()
+                cur.execute(sql)
+                applied.append(os.path.basename(path))
+        if applied:
+            self.conn.commit()
+            logger.info("Wave 2 schema migrations applied: %s", ", ".join(applied))
 
     def ensure_planning_schema(self):
         """Ensure planning lifecycle tables/columns exist on older databases."""
@@ -686,12 +708,15 @@ class DatabaseManager:
                 self._load_setup_matrices_from_db(cur, setup_mgr)
             else:
                 setup_mgr = SetupMatricesManager.empty_rules()
+            machine_recipe_caps = self._load_machine_recipe_capabilities(cur)
             machines = self._load_machines_from_db(
                 cur,
                 base,
                 maintenance_enabled=policy.get("maintenance_constraint_enabled", True),
                 policy=policy,
+                machine_recipe_caps=machine_recipe_caps,
             )
+            self._load_wave2_master_data_extras(cur)
             orders = self._load_orders_from_db(
                 cur,
                 base,
@@ -991,12 +1016,88 @@ class DatabaseManager:
         setup_mgr.width_down_scrap_rules.sort(key=lambda x: x[0])
         setup_mgr.thickness_scrap_rules.sort(key=lambda x: x[0])
 
+    def _load_machine_recipe_capabilities(self, cur) -> Dict[str, Dict[str, float]]:
+        """Load machine×recipe standard rates (W3 duration); unused by solver in W2."""
+        if not _table_exists(cur, "machine_recipe_capability"):
+            return {}
+        cur.execute("""
+            SELECT machine_id, recipe_version_id, standard_rate_kg_h, eligible
+            FROM machine_recipe_capability
+            WHERE COALESCE(eligible, TRUE) = TRUE
+              AND (valid_to IS NULL OR valid_to > NOW())
+            ORDER BY machine_id, recipe_version_id
+        """)
+        by_machine: Dict[str, Dict[str, float]] = {}
+        for row in cur.fetchall():
+            rate = row.get("standard_rate_kg_h")
+            if rate is None:
+                continue
+            by_machine.setdefault(row["machine_id"], {})[row["recipe_version_id"]] = float(rate)
+        return by_machine
+
+    def _load_wave2_master_data_extras(self, cur) -> None:
+        """Load W2-only structures kept on the manager for API/diagnostics (no solver wire)."""
+        self.wave2_cleaning_clearance_matrix = self._load_cleaning_clearance_matrix(cur)
+        self.wave2_plant_rule_provenance = self._load_plant_rule_provenance(cur)
+        self.wave2_snapshot_field_registry = self._load_snapshot_field_registry(cur)
+        self.wave2_material_reservations = self._load_material_reservations(cur)
+
+    def _load_cleaning_clearance_matrix(self, cur) -> Dict[Tuple[str, str], int]:
+        if not _table_exists(cur, "cleaning_clearance_matrix"):
+            return {}
+        cur.execute("""
+            SELECT from_hygiene_class, to_hygiene_class, clearance_time_mins
+            FROM cleaning_clearance_matrix
+            WHERE COALESCE(is_enabled, TRUE) = TRUE
+        """)
+        return {
+            (r["from_hygiene_class"], r["to_hygiene_class"]): int(r["clearance_time_mins"])
+            for r in cur.fetchall()
+        }
+
+    def _load_plant_rule_provenance(self, cur) -> Dict[str, dict]:
+        if not _table_exists(cur, "plant_rule_provenance"):
+            return {}
+        cur.execute("""
+            SELECT rule_key, rule_value_json, source_type, regulatory_claim,
+                source_id, source_revision
+            FROM plant_rule_provenance
+            ORDER BY rule_key
+        """)
+        out: Dict[str, dict] = {}
+        for r in cur.fetchall():
+            out[r["rule_key"]] = dict(r)
+        return out
+
+    def _load_snapshot_field_registry(self, cur) -> List[dict]:
+        if not _table_exists(cur, "snapshot_field_registry"):
+            return []
+        cur.execute("""
+            SELECT registry_version, entity_type, field_name, affects_dimensions,
+                introduced_in_wave
+            FROM snapshot_field_registry
+            ORDER BY registry_version, entity_type, field_name
+        """)
+        return [dict(r) for r in cur.fetchall()]
+
+    def _load_material_reservations(self, cur) -> List[dict]:
+        if not _table_exists(cur, "material_reservations"):
+            return []
+        cur.execute("""
+            SELECT id, material_grade, lot_number, order_id, reserved_kg, status
+            FROM material_reservations
+            WHERE status IN ('HOLD', 'COMMITTED')
+            ORDER BY id
+        """)
+        return [dict(r) for r in cur.fetchall()]
+
     def _load_machines_from_db(
         self,
         cur,
         base: datetime.datetime,
         maintenance_enabled: bool = True,
         policy: Optional[dict] = None,
+        machine_recipe_caps: Optional[Dict[str, Dict[str, float]]] = None,
     ) -> List[BlownFilmMachineModel]:
         cur.execute("""
             SELECT m.*, s.current_material_lanes, s.current_width,
@@ -1069,6 +1170,7 @@ class DatabaseManager:
             machine_calendar = list(calendar_by_machine.get(r["machine_id"], []))
             machine_calendar.extend(weekly_windows)
             
+            caps = (machine_recipe_caps or {}).get(r["machine_id"], {})
             machines.append(BlownFilmMachineModel(
                 machine_id=r["machine_id"],
                 name=r["name"],
@@ -1088,6 +1190,9 @@ class DatabaseManager:
                 initial_core_size=int(r["current_core_size"] or 3),
                 initial_continuous_run_mins=int(r["continuous_run_mins"] or 0),
                 forbidden_calendar=machine_calendar,
+                process_route=r.get("process_route"),
+                corona_capable=bool(r.get("corona_capable")) if r.get("corona_capable") is not None else False,
+                recipe_standard_rates_kg_h=dict(caps),
             ))
         return machines
 

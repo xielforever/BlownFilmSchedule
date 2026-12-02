@@ -117,3 +117,10 @@ def test_wave2_recipes_available_reads_information_schema():
 def test_database_manager_has_wave2_migration_path():
     manager = DatabaseManager()
     assert hasattr(manager, "ensure_wave2_schema")
+
+
+def test_wave2_migration_paths_include_second_tranche():
+    from src.database import WAVE2_MIGRATION_PATHS
+
+    assert len(WAVE2_MIGRATION_PATHS) >= 2
+    assert any("003_wave2_r203_r208" in p for p in WAVE2_MIGRATION_PATHS)

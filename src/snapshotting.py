@@ -60,6 +60,23 @@ PROCESS_FIELDS = (
     "recipe_version_id",
 )
 
+# Wave 2 R208 registry (active ORDER_SNAPSHOT_FIELDS unchanged until W3 stale gates)
+SNAPSHOT_REGISTRY_VERSION = 2
+
+REGISTERED_ORDER_SNAPSHOT_FIELDS = (
+    "corona_req",
+    "core_size_inch",
+    "customer_class",
+    "recipe_version_id",
+    "hygiene_change_class",
+    "plant_qualification_status",
+)
+
+REGISTERED_MACHINE_CAPABILITY_FIELDS = (
+    "process_route",
+    "corona_capable",
+)
+
 
 def snapshot_value(value: Any) -> Any:
     if isinstance(value, (datetime.datetime, datetime.date)):
