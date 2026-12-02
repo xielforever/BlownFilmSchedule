@@ -214,6 +214,15 @@ _PROBE_CLEANROOMS = ("Class_100K", "Class_10K")
 _STABILITY_RATE_MULTIPLIERS = (2.0, 3.0, 5.0, 10.0)
 
 
+def _regression_machine_candidates(
+    machines: List[BlownFilmMachineModel],
+) -> List[BlownFilmMachineModel]:
+    loaded = [m for m in machines if getattr(m, "capability_data_loaded", True)]
+    if len(loaded) >= 2:
+        return loaded
+    return list(machines)
+
+
 def _regression_grade_context(
     materials: List[str],
     domain_context: Optional[SchedulingDomainContext],
@@ -221,12 +230,15 @@ def _regression_grade_context(
     grade_map = {g: "APPROVED" for g in materials}
     if domain_context:
         grade_map = {**dict(domain_context.grade_qualification), **grade_map}
-    if domain_context:
         return replace(
             domain_context,
             grade_qualification=grade_map,
+            medical_capability_strict=False,
         )
-    return SchedulingDomainContext(grade_qualification=grade_map)
+    return SchedulingDomainContext(
+        grade_qualification=grade_map,
+        medical_capability_strict=False,
+    )
 
 
 def _material_candidates(recipe_materials: Optional[List[str]]) -> List[List[str]]:
@@ -267,30 +279,39 @@ def _search_regression_probe(
     best: Tuple[ProductionOrderModel, List[BlownFilmMachineModel], SchedulingDomainContext] | None = None
     best_count = 0
 
-    for mats in _material_candidates(recipe_materials):
-        fit_context = _regression_grade_context(mats, domain_context)
-        for cleanroom in _PROBE_CLEANROOMS:
-            for width in _PROBE_WIDTHS:
-                for thickness in _PROBE_THICKNESSES:
-                    probe = ProductionOrderModel(
-                        order_id="REGRESSION-PROBE",
-                        product_type=product_type,
-                        target_width=width,
-                        target_thickness=thickness,
-                        total_quantity_kg=120,
-                        cleanroom_req=cleanroom,
-                        customer_class="STANDARD",
-                        order_class="NORMAL",
-                        corona_req=False,
-                        core_size_inch=3,
-                        due_date_mins=20_000,
-                        recipe_materials=list(mats),
-                        recipe_version_id=recipe_version_id,
-                    )
-                    eligible = _eligible_for_probe(candidates, probe, fit_context)
-                    if len(eligible) >= 2 and len(eligible) > best_count:
-                        best = (probe, eligible, fit_context)
-                        best_count = len(eligible)
+    product_types = [product_type]
+    if product_type != "Film-A":
+        product_types.append("Film-A")
+    version_ids: List[Optional[str]] = [None]
+    if recipe_version_id:
+        version_ids.append(recipe_version_id)
+
+    for probe_product in product_types:
+        for mats in _material_candidates(recipe_materials):
+            fit_context = _regression_grade_context(mats, domain_context)
+            for version_id in version_ids:
+                for cleanroom in _PROBE_CLEANROOMS:
+                    for width in _PROBE_WIDTHS:
+                        for thickness in _PROBE_THICKNESSES:
+                            probe = ProductionOrderModel(
+                                order_id="REGRESSION-PROBE",
+                                product_type=probe_product,
+                                target_width=width,
+                                target_thickness=thickness,
+                                total_quantity_kg=120,
+                                cleanroom_req=cleanroom,
+                                customer_class="STANDARD",
+                                order_class="NORMAL",
+                                corona_req=False,
+                                core_size_inch=3,
+                                due_date_mins=20_000,
+                                recipe_materials=list(mats),
+                                recipe_version_id=version_id,
+                            )
+                            eligible = _eligible_for_probe(candidates, probe, fit_context)
+                            if len(eligible) >= 2 and len(eligible) > best_count:
+                                best = (probe, eligible, fit_context)
+                                best_count = len(eligible)
 
     return best
 
@@ -341,7 +362,7 @@ def build_stability_scenario_from_machines(
     solver_time_limit_seconds: float = 20.0,
 ) -> Tuple[List[ProductionOrderModel], List[BlownFilmMachineModel], List[ReferenceAssignment]] | None:
     """Derive a two-machine stability scenario using in-memory rate tweaks only."""
-    candidates = [m for m in machines if getattr(m, "capability_data_loaded", True)]
+    candidates = _regression_machine_candidates(machines)
     if len(candidates) < 2:
         return None
 

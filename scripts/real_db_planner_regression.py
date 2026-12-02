@@ -32,6 +32,10 @@ def _dict_cursor(conn):
 
 
 def _required_env() -> dict[str, str | int]:
+    if not os.environ.get("APS_DB_PASSWORD"):
+        from src.config import DATABASE_CONFIG
+
+        os.environ["APS_DB_PASSWORD"] = DATABASE_CONFIG["password"]
     names = (
         "APS_DB_HOST",
         "APS_DB_PORT",
