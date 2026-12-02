@@ -642,7 +642,32 @@ def _screening_order_from_row(row) -> ProductionOrderModel:
     )
 
 
-def _screening_machine_from_row(row) -> BlownFilmMachineModel:
+def _load_screening_machine_recipe_caps(cur) -> dict[str, dict[str, float]]:
+    """Machine×recipe rates for screening duration gates (mirrors solver load path)."""
+    from src.database import _table_exists
+
+    if not _table_exists(cur, "machine_recipe_capability"):
+        return {}
+    cur.execute("""
+        SELECT machine_id, recipe_version_id, standard_rate_kg_h
+        FROM machine_recipe_capability
+        WHERE COALESCE(eligible, TRUE) = TRUE
+          AND standard_rate_kg_h IS NOT NULL
+          AND (valid_to IS NULL OR valid_to > NOW())
+    """)
+    caps: dict[str, dict[str, float]] = {}
+    for row in cur.fetchall():
+        caps.setdefault(row["machine_id"], {})[row["recipe_version_id"]] = float(
+            row["standard_rate_kg_h"]
+        )
+    return caps
+
+
+def _screening_machine_from_row(
+    row,
+    *,
+    recipe_standard_rates_kg_h: dict[str, float] | None = None,
+) -> BlownFilmMachineModel:
     return BlownFilmMachineModel(
         machine_id=row["machine_id"],
         name=row.get("name") or row["machine_id"],
@@ -655,6 +680,9 @@ def _screening_machine_from_row(row) -> BlownFilmMachineModel:
         max_thickness=int(row["max_thickness"]),
         hourly_output_kg=int(row["hourly_output_kg"]),
         max_slitting_lanes=int(row.get("max_slitting_lanes") or 1),
+        corona_capable=bool(row.get("corona_capable")) if row.get("corona_capable") is not None else False,
+        process_route=row.get("process_route"),
+        recipe_standard_rates_kg_h=dict(recipe_standard_rates_kg_h or {}),
     )
 
 
@@ -792,15 +820,23 @@ def _run_order_screening(db, *, order_ids: list[str] | None, scope: str):
         order_ids,
         allowed_statuses=screening_policy.get("allowed_order_statuses"),
     )
+    recipe_caps_by_machine = _load_screening_machine_recipe_caps(cur)
     cur.execute("""
         SELECT machine_id, name, cleanroom_level, layer_structure,
             die_diameter_mm, min_width, max_width, min_thickness,
-            max_thickness, hourly_output_kg, max_slitting_lanes
+            max_thickness, hourly_output_kg, max_slitting_lanes,
+            corona_capable, process_route
         FROM machines
         WHERE status='ACTIVE'
         ORDER BY machine_id
     """)
-    machines = [_screening_machine_from_row(row) for row in cur.fetchall()]
+    machines = [
+        _screening_machine_from_row(
+            row,
+            recipe_standard_rates_kg_h=recipe_caps_by_machine.get(row["machine_id"], {}),
+        )
+        for row in cur.fetchall()
+    ]
     orders = [_screening_order_from_row(row) for row in order_rows]
     solver_policy = _load_screening_solver_policy(cur)
     from src.scheduling_domain_loader import load_scheduling_domain_context
