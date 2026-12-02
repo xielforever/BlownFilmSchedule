@@ -10,10 +10,13 @@ from src.models import BlownFilmMachineModel, ProductionOrderModel
 from src.hard_gate_provenance import provenance_for_diagnostic_code, provenance_for_eligibility_code
 from src.solver_domain import (
     SchedulingDomainContext,
+    is_commercial_medical_order,
+    machine_effective_feature_keys,
     machine_supports_polymer,
     machine_supports_process_route,
     order_grade_qualification_issues,
     order_process_route,
+    order_quality_capability_req,
 )
 
 if TYPE_CHECKING:
@@ -199,6 +202,80 @@ def evaluate_machine_fit(
             ],
         ))
 
+    required_features = {
+        str(f).strip().upper()
+        for f in (order.required_machine_features or [])
+        if f and str(f).strip()
+    }
+    if order.corona_req:
+        required_features.add("CORONA")
+    effective_features = machine_effective_feature_keys(machine)
+    if required_features and (
+        machine.capability_data_loaded
+        or effective_features
+        or machine.corona_capable
+    ):
+        missing = sorted(required_features - effective_features)
+        if missing:
+            issues.append(_machine_fit_issue(
+                "eligibility.machine_feature_missing",
+                (
+                    f"{machine.machine_id} 缺少订单 {order.order_id} 所需的设备能力："
+                    f"{', '.join(missing)}。"
+                ),
+                [
+                    DiagnosticEvidence("required_features", missing, entity_id=order.order_id),
+                    DiagnosticEvidence("machine_features", sorted(effective_features), entity_id=machine.machine_id),
+                ],
+            ))
+
+    quality_req = order_quality_capability_req(order, domain_context)
+    if quality_req:
+        if effective_features or machine.capability_data_loaded:
+            if quality_req not in effective_features:
+                issues.append(_machine_fit_issue(
+                    "eligibility.quality_capability_missing",
+                    (
+                        f"{machine.machine_id} 未具备质量能力 {quality_req}，"
+                        f"订单 {order.order_id} 不能在该机排产。"
+                    ),
+                    [
+                        DiagnosticEvidence("quality_capability_req", quality_req, entity_id=order.order_id),
+                        DiagnosticEvidence(
+                            "machine_features",
+                            sorted(effective_features),
+                            entity_id=machine.machine_id,
+                        ),
+                    ],
+                ))
+        elif is_commercial_medical_order(order) and domain_context and domain_context.medical_capability_strict:
+            issues.append(_machine_fit_issue(
+                "eligibility.capability_data_missing",
+                (
+                    f"{machine.machine_id} 缺少设备特征能力主数据，"
+                    f"医疗订单 {order.order_id} 不能默认放行。"
+                ),
+                [
+                    DiagnosticEvidence("quality_capability_req", quality_req, entity_id=order.order_id),
+                    DiagnosticEvidence("machine_id", machine.machine_id),
+                ],
+            ))
+
+    if order.recipe_version_id and machine.machine_recipe_eligible:
+        eligible = machine.machine_recipe_eligible.get(order.recipe_version_id)
+        if eligible is False:
+            issues.append(_machine_fit_issue(
+                "eligibility.recipe_qualification_missing",
+                (
+                    f"{machine.machine_id} 的配方 {order.recipe_version_id} "
+                    f"质量能力未放行，订单 {order.order_id} 不能排产。"
+                ),
+                [
+                    DiagnosticEvidence("recipe_version_id", order.recipe_version_id, entity_id=order.order_id),
+                    DiagnosticEvidence("machine_id", machine.machine_id),
+                ],
+            ))
+
     if domain_context and domain_context.polymer_family_by_grade and machine.capability_data_loaded:
         for grade in order.recipe_materials:
             family = domain_context.polymer_family_by_grade.get(grade)
@@ -223,6 +300,29 @@ def evaluate_machine_fit(
             [
                 DiagnosticEvidence("order_cleanroom", order.cleanroom_req, entity_id=order.order_id),
                 DiagnosticEvidence("machine_cleanroom", machine.cleanroom_level, entity_id=machine.machine_id),
+            ],
+        ))
+
+    die_max = (
+        machine.die_supported_max_width
+        if machine.die_supported_max_width is not None
+        else machine.max_width
+    )
+    if (
+        machine.die_supported_max_width is not None
+        and order.target_width <= machine.max_width
+        and order.target_width > die_max
+    ):
+        issues.append(_machine_fit_issue(
+            "eligibility.die_width_unreachable",
+            (
+                f"{machine.machine_id} 模头可加工幅宽上限为 {die_max}mm，"
+                f"订单 {order.order_id} 的 {order.target_width}mm 需要不可用模头配置。"
+            ),
+            [
+                DiagnosticEvidence("target_width", order.target_width, "mm", entity_id=order.order_id),
+                DiagnosticEvidence("die_supported_max_width", die_max, "mm", entity_id=machine.machine_id),
+                DiagnosticEvidence("machine_max_width", machine.max_width, "mm", entity_id=machine.machine_id),
             ],
         ))
 

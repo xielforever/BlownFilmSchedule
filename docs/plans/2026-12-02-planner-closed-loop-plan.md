@@ -1,7 +1,7 @@
 # 计划员真实库闭环 — 三阶段目标计划
 
 **生成日期**: 2026-12-02  
-**状态**: active（Phase 1 实施中；Phase 2/3 为草案）  
+**状态**: active（Phase 1 已合并；Phase 2 实施中；Phase 3 为草案）  
 **基准分支**: `main`（Wave 4 滚动稳定性已合入）  
 **域审计**: [medical-blownfilm-domain-gap-audit.md](../medical-blownfilm-domain-gap-audit.md) §4 P1
 
@@ -45,7 +45,7 @@
 
 ## Phase 1 — 读模型与工作台展示（本会话）
 
-**状态**: active
+**状态**: merged（PR #28）
 
 ### 交付
 
@@ -53,7 +53,7 @@
 - [x] Dashboard / Diagnostics / Preplan API 附加 `planner_insights`、`stability_metrics`
 - [x] `Dashboard.jsx`、`ScheduleWorkbench.jsx` 表格展示阻断与 `stability.reference_deviation`
 - [x] `tests/test_planner_read_model.py`、`dashboardViewModel.test.js`、`workbenchViewModel.test.js`
-- [ ] PR 合并 + CI 绿（实施提交时勾选）
+- [x] PR 合并 + CI 绿（PR #28）
 
 ### 验收
 
@@ -65,16 +65,16 @@
 
 ## Phase 2 — P1 误排审计与修复（下一会话）
 
-**状态**: draft
+**状态**: active
 
 阅读 [medical-blownfilm-domain-gap-audit.md](../medical-blownfilm-domain-gap-audit.md) **§4** 后实施；**跳过 P1-02**（Wave 4 已完成）。
 
-- [ ] **P1-01** 配方 revision / 审批生命周期 — 排程引用明确 `recipe_version_id`
-- [ ] **P1-05** 模头更换可达性 — `die_change` 语义与 eligibility 对齐
-- [ ] **P1-06** 机台 feature 字段强制执行（如 corona）
-- [ ] **P1-07** 同牌号换产区分 lot change vs 同 running lot（标签与规则诚实的最小改）
-- [ ] **P1-08** 质量能力 `machine_recipe_qualification` 门禁
-- [ ] **P1-10** 废料 / 毛需求与 screening 闭环（pre-solve gross demand）
+- [x] **P1-01** 配方 revision / 审批生命周期 — 商业医疗初筛与 `recipe_version_status` 快照
+- [x] **P1-05** 模头更换可达性 — `die_supported_max_width` 硬门禁；不可达时不计 die_change setup
+- [x] **P1-06** 机台 feature 字段强制执行（`machine_feature_capability` + corona）
+- [x] **P1-07** 同牌号换产区分 lot change vs 同 running lot（`lot_change_time` 默认 45min）
+- [x] **P1-08** 质量能力门禁（`quality_capability_req` / 机台 feature + `machine_recipe_eligible`）
+- [x] **P1-10** 废料 / 毛需求与 screening 闭环（`apply_material_reservations` + 首单 scrap 估算）
 
 每项：设计笔记 → 单测场景（对齐 audit §10 若有）→ API/诊断码 → 工作台可见。
 

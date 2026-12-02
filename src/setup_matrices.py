@@ -25,6 +25,8 @@ class SetupMatricesManager:
         self.material_switch_scrap_matrix: Dict[Tuple[str, str], float] = {}
         # 同料换批次耗时
         self.same_material_time: int = 30
+        # 同牌号不同批次（lot）换产增量；见 plant setup 矩阵，默认 45 分钟。
+        self.lot_change_time: int = 45
         self.same_material_scrap_kg: Optional[float] = None
         # 涉及 Special_Co-PE 的特殊换产
         self.special_to_any_time: int = 150
@@ -301,7 +303,13 @@ class SetupMatricesManager:
 
     # ─── 公开查表接口 ────────────────────────────────────
 
-    def get_material_switch_time(self, from_grade: str, to_grade: str) -> int:
+    def get_material_switch_time(
+        self,
+        from_grade: str,
+        to_grade: str,
+        from_lot: Optional[str] = None,
+        to_lot: Optional[str] = None,
+    ) -> int:
         """查询原料切换耗时（单层）"""
         from_grade = from_grade if from_grade is not None else EMPTY_LAYER_SLOT
         to_grade = to_grade if to_grade is not None else EMPTY_LAYER_SLOT
@@ -310,6 +318,14 @@ class SetupMatricesManager:
             return self.material_switch_matrix[key]
 
         if from_grade == to_grade:
+            if (
+                from_lot
+                and to_lot
+                and str(from_lot).strip()
+                and str(to_lot).strip()
+                and str(from_lot).strip() != str(to_lot).strip()
+            ):
+                return int(self.lot_change_time)
             return self.same_material_time
 
         # 处理 Special_Co-PE 的通配规则

@@ -62,7 +62,8 @@ RULE_ENABLEMENT_TABLES = (
 def _process_snapshot_sql(cur) -> str:
     if _wave2_recipes_available(cur):
         return """
-            SELECT product_type, layer, material_grade, ratio_pct, recipe_version_id
+            SELECT product_type, layer, material_grade, ratio_pct,
+                recipe_version_id, recipe_version_status
             FROM v_recipes_flat
             ORDER BY product_type, layer_index
         """
@@ -756,9 +757,22 @@ class DatabaseManager:
             self.scheduling_domain = domain
             self.material_shortage_diagnostics = []
             if policy.get("material_constraint_enabled", True):
+                from src.scheduler import SetupCalculator
                 from src.solver_domain import apply_material_reservations
 
-                self.material_shortage_diagnostics = apply_material_reservations(orders, domain)
+                scrap_weights = {
+                    "material_change": float(policy.get("scrap_per_layer_material_change_kg", 25.0)),
+                    "same_material": float(policy.get("scrap_per_layer_same_material_kg", 5.0)),
+                    "width_change": float(policy.get("scrap_per_width_change_kg", 15.0)),
+                    "thickness_change": float(policy.get("scrap_per_thickness_change_kg", 10.0)),
+                }
+                setup_calc = SetupCalculator(setup_mgr, scrap_weights=scrap_weights)
+                self.material_shortage_diagnostics = apply_material_reservations(
+                    orders,
+                    domain,
+                    machines=machines,
+                    setup_calc=setup_calc,
+                )
             _apply_schedule_policy_to_master_data(machines, orders, policy, domain)
 
         logger.info(
@@ -1218,6 +1232,8 @@ class DatabaseManager:
                         ))
 
         process_route_map, polymer_map, capability_loaded = self._load_machine_capability_maps(cur)
+        feature_map = self._load_machine_feature_keys(cur)
+        recipe_eligibility = self._load_machine_recipe_eligibility(cur)
         machines = []
         for r in machine_rows:
             machine_calendar = list(calendar_by_machine.get(r["machine_id"], []))
@@ -1249,6 +1265,8 @@ class DatabaseManager:
                 recipe_standard_rates_kg_h=dict(caps),
                 process_routes_eligible=list(process_route_map.get(machine_id, [])),
                 polymer_families_eligible=list(polymer_map.get(machine_id, [])),
+                feature_keys_eligible=list(feature_map.get(machine_id, [])),
+                machine_recipe_eligible=dict(recipe_eligibility.get(machine_id, {})),
                 capability_data_loaded=bool(capability_loaded.get(machine_id)),
             ))
         return machines
@@ -1285,9 +1303,14 @@ class DatabaseManager:
             recipe_ratios = [layer.ratio_pct for layer in recipe_layers]
             if not recipe_ratios and recipe_materials:
                 recipe_ratios = [None] * len(recipe_materials)
-            recipe_version_id = None
-            if recipe_layers and recipe_layers[0].recipe_version_id:
+            recipe_version_id = r.get("recipe_version_id")
+            if not recipe_version_id and recipe_layers and recipe_layers[0].recipe_version_id:
                 recipe_version_id = recipe_layers[0].recipe_version_id
+            recipe_version_status = None
+            if recipe_version_id and domain_context:
+                recipe_version_status = domain_context.recipe_version_status_by_id.get(
+                    str(recipe_version_id)
+                )
             process_route = (
                 domain_context.recipe_process_route_by_product.get(r["product_type"])
                 if domain_context
@@ -1319,8 +1342,14 @@ class DatabaseManager:
                 recipe_layers=recipe_layers,
                 recipe_ratios_pct=recipe_ratios,
                 recipe_version_id=recipe_version_id,
+                recipe_version_status=recipe_version_status,
                 process_route=process_route,
                 hygiene_change_class=r.get("hygiene_change_class"),
+                quality_capability_req=(
+                    domain_context.product_quality_capability_req.get(r["product_type"])
+                    if domain_context
+                    else None
+                ),
             ))
         return orders
 
@@ -1328,6 +1357,34 @@ class DatabaseManager:
         from src.scheduling_domain_loader import load_scheduling_domain_context
 
         return load_scheduling_domain_context(cur, policy)
+
+    def _load_machine_feature_keys(self, cur) -> Dict[str, List[str]]:
+        if not _table_exists(cur, "machine_feature_capability"):
+            return {}
+        cur.execute("""
+            SELECT machine_id, feature_key
+            FROM machine_feature_capability
+            WHERE COALESCE(eligible, TRUE) = TRUE
+        """)
+        feature_map: Dict[str, List[str]] = {}
+        for row in cur.fetchall():
+            mid = str(row["machine_id"])
+            feature_map.setdefault(mid, []).append(str(row["feature_key"]))
+        return feature_map
+
+    def _load_machine_recipe_eligibility(self, cur) -> Dict[str, Dict[str, bool]]:
+        if not _table_exists(cur, "machine_recipe_capability"):
+            return {}
+        cur.execute("""
+            SELECT machine_id, recipe_version_id, eligible
+            FROM machine_recipe_capability
+            WHERE valid_to IS NULL OR valid_to > NOW()
+        """)
+        by_machine: Dict[str, Dict[str, bool]] = {}
+        for row in cur.fetchall():
+            mid = str(row["machine_id"])
+            by_machine.setdefault(mid, {})[str(row["recipe_version_id"])] = bool(row.get("eligible"))
+        return by_machine
 
     def _load_machine_capability_maps(self, cur) -> Tuple[Dict[str, List[str]], Dict[str, List[str]], Dict[str, bool]]:
         process_routes: Dict[str, List[str]] = {}

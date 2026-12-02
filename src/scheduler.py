@@ -124,6 +124,7 @@ class SetupCalculator:
         # 解析前序状态
         if prev_order is None:
             m_from = list(machine.initial_material_lanes)
+            lot_from = []
             w_from = machine.initial_width
             t_from = machine.initial_thickness
             c_from = machine.initial_corona
@@ -131,6 +132,7 @@ class SetupCalculator:
             class_from = "INIT"
         else:
             m_from = list(prev_order.recipe_materials)
+            lot_from = list(prev_order.material_lot_ids or [])
             w_from = prev_order.target_width
             t_from = prev_order.target_thickness
             c_from = prev_order.corona_req
@@ -138,6 +140,7 @@ class SetupCalculator:
             class_from = prev_order.order_class
 
         m_to = list(next_order.recipe_materials)
+        lot_to = list(next_order.material_lot_ids or [])
         w_to = next_order.target_width
         t_to = next_order.target_thickness
         c_to = next_order.corona_req
@@ -150,9 +153,16 @@ class SetupCalculator:
         from src.solver_domain import align_layer_materials
 
         m_from, _, m_to = align_layer_materials(m_from, m_to)
+        lot_from = lot_from + [None] * (len(m_from) - len(lot_from))
+        lot_to = lot_to + [None] * (len(m_to) - len(lot_to))
         mat_times = []
         for l in range(len(m_from)):
-            t_layer = self.mgr.get_material_switch_time(m_from[l], m_to[l])
+            t_layer = self.mgr.get_material_switch_time(
+                m_from[l],
+                m_to[l],
+                from_lot=lot_from[l] if l < len(lot_from) else None,
+                to_lot=lot_to[l] if l < len(lot_to) else None,
+            )
             mat_times.append(t_layer)
         if mat_times:
             setup += max(mat_times)
@@ -160,7 +170,8 @@ class SetupCalculator:
         # 2. 幅宽变动（方向性阶梯）
         delta_w = w_to - w_from
         exceeds = w_to > machine.max_width
-        setup += self.mgr.get_width_change_time(delta_w, exceeds)
+        if not exceeds:
+            setup += self.mgr.get_width_change_time(delta_w, False)
 
         # 3. 厚度变动
         delta_t = t_to - t_from
@@ -223,10 +234,25 @@ class SetupCalculator:
 
         from src.solver_domain import align_layer_materials
 
+        if prev_order is None:
+            lot_from = []
+        else:
+            lot_from = list(prev_order.material_lot_ids or [])
+        lot_to = list(next_order.material_lot_ids or [])
+
         m_from, _, m_to = align_layer_materials(m_from, m_to)
+        lot_from = lot_from + [None] * (len(m_from) - len(lot_from))
+        lot_to = lot_to + [None] * (len(m_to) - len(lot_to))
         mat_times = []
         for layer in range(len(m_from)):
-            mat_times.append(self.mgr.get_material_switch_time(m_from[layer], m_to[layer]))
+            mat_times.append(
+                self.mgr.get_material_switch_time(
+                    m_from[layer],
+                    m_to[layer],
+                    from_lot=lot_from[layer] if layer < len(lot_from) else None,
+                    to_lot=lot_to[layer] if layer < len(lot_to) else None,
+                )
+            )
         material_mins = max(mat_times) if mat_times else 0
         add_component(
             "material",
@@ -240,7 +266,7 @@ class SetupCalculator:
         exceeds = w_to > machine.max_width
         add_component(
             "width",
-            self.mgr.get_width_change_time(delta_w, exceeds),
+            self.mgr.get_width_change_time(delta_w, False) if not exceeds else 0,
             from_width=w_from,
             to_width=w_to,
             delta=delta_w,

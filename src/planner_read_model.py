@@ -12,6 +12,8 @@ GATE_BLOCKER_CODES = frozenset(
         "grade_unknown",
         "material_shortage",
         "no_eligible_machine",
+        "missing_recipe_version",
+        "recipe_version_not_approved",
     }
 )
 
