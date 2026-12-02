@@ -36,6 +36,8 @@ The register is intentionally separate from each plan. Individual plans can keep
 | --- | --- | --- |
 | docs/config-policy-setup-rules-closed-loop-goal-plan.md | verified | commit `ee320cc`; policy tests and config e2e noted in document |
 | docs/deployment_guide.md | active | operational deployment and runbook guide; not an implementation backlog |
+| docs/github-issues-wave2-wave3.md | draft | Wave 2/3 GitHub issue bodies pending remote repo; generated 2026-12-02 |
+| docs/wave2-schema-design.md | draft | additive DDL sketch for Wave 2; defers solver changes per domain gap audit §12 |
 | docs/git-status-cleanup-goal-plan.md | archived | historical cleanup plan; execution results list commits `6371180`, `ee320cc`, `2b88ab0`, `118dab5` |
 | docs/medical-blownfilm-domain-gap-audit.md | active | Wave 1 repository/domain crosswalk; P0/P1/P2 gaps and implementation waves recorded on 2026-08-28 |
 | docs/medical-blownfilm-official-source-registry.md | active | official ISO/FDA/OEM/material source baseline and provenance rules recorded on 2026-08-28 |
