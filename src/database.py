@@ -396,7 +396,7 @@ class DatabaseManager:
         self.conn.commit()
         logger.info("数据库 Schema 初始化完成（15 张表）")
 
-    def ensure_wave4_schema(self) -> None:
+    def ensure_wave4_schema(self, *, commit: bool = True) -> None:
         """Apply Wave 4 additive migrations when present."""
         if not os.path.isfile(WAVE4_MIGRATION_PATH):
             return
@@ -404,7 +404,8 @@ class DatabaseManager:
             sql = f.read()
         with self.conn.cursor() as cur:
             cur.execute(sql)
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         logger.info("Wave 4 schema migration applied: %s", os.path.basename(WAVE4_MIGRATION_PATH))
 
     def ensure_wave2_schema(self) -> None:
@@ -681,8 +682,8 @@ class DatabaseManager:
                 SET lifecycle_status='CONFIRMED'
                 WHERE lifecycle_status IS NULL
             """)
+        self.ensure_wave4_schema(commit=False)
         self.conn.commit()
-        self.ensure_wave4_schema()
 
     # ─── 主数据导入 ───────────────────────────────────────
 
